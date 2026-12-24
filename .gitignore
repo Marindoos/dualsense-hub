@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.dotnet-cli/
+.nuget-cache/
+.tools/
+.restore-diagnostic.txt
+*.user
+*.suo
+*.log
+Claude-Phase1-review.*
+REPORT_*.txt
