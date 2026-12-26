@@ -156,7 +156,7 @@ public sealed class CompatibilityCatalogImporter(DbContextOptions<HubDbContext> 
         catch (Exception exception)
         {
             await SafeRollbackAsync(transaction);
-            return Failure("$", $"Не удалось сохранить каталог: {exception.Message}");
+            return Failure("$", "Не удалось сохранить каталог.", exception);
         }
         finally
         {
@@ -255,7 +255,7 @@ public sealed class CompatibilityCatalogImporter(DbContextOptions<HubDbContext> 
         catch (Exception exception)
         {
             await SafeRollbackAsync(transaction);
-            return Failure("$", $"Не удалось восстановить предыдущую версию каталога: {exception.Message}");
+            return Failure("$", "Не удалось восстановить предыдущую версию каталога.", exception);
         }
         finally
         {
@@ -404,13 +404,13 @@ public sealed class CompatibilityCatalogImporter(DbContextOptions<HubDbContext> 
         }
     }
 
-    private static CompatibilityImportResult Failure(string path, string message)
+    private static CompatibilityImportResult Failure(string path, string message, Exception? exception = null)
     {
         return new CompatibilityImportResult(
             false,
             null,
             0,
-            [new CompatibilityValidationIssue(path, message)]);
+            [new CompatibilityValidationIssue(path, message, exception?.ToString())]);
     }
 
     private static string ComputeSha256(string content)

@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows;
+using DualSenseHub.App.Services;
 using DualSenseHub.App.ViewModels;
 using DualSenseHub.Database;
 using DualSenseHub.GameScanner;
@@ -13,9 +14,7 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        var dataDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "DualSenseHub");
+        var dataDirectory = ResolveDataDirectory();
         Directory.CreateDirectory(dataDirectory);
         Directory.CreateDirectory(Path.Combine(dataDirectory, "logs"));
         Log.Logger = new LoggerConfiguration()
@@ -32,6 +31,9 @@ public partial class App : Application
             var viewModel = new MainWindowViewModel(
                 new SteamGameScanner(new SteamInstallLocator()),
                 new GameRepository(options),
+                new CompatibilityRepository(options),
+                new CompatibilityCatalogImporter(options),
+                new CompatibilityFilePicker(),
                 Log.Logger);
             await viewModel.LoadAsync();
 
@@ -43,7 +45,7 @@ public partial class App : Application
         {
             Log.Fatal(exception, "Application startup failed");
             MessageBox.Show(
-                $"Не удалось запустить DualSense Hub. Подробности записаны в журнал.\n\n{exception.Message}",
+                "Не удалось запустить DualSense Hub. Подробности записаны в журнал.",
                 "Ошибка запуска",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -56,5 +58,19 @@ public partial class App : Application
         Log.Information("DualSense Hub stopped");
         Log.CloseAndFlush();
         base.OnExit(e);
+    }
+
+    private static string ResolveDataDirectory()
+    {
+        // Optional override for isolated development/manual verification launcher runs.
+        var overrideDirectory = Environment.GetEnvironmentVariable("DUALSENSEHUB_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(overrideDirectory))
+        {
+            return Path.GetFullPath(overrideDirectory);
+        }
+
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DualSenseHub");
     }
 }

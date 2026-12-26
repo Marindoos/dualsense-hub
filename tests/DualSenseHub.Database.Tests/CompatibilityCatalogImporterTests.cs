@@ -565,7 +565,12 @@ public sealed class CompatibilityCatalogImporterTests
         var result = await importer.ImportAsync(failingVersion);
 
         Assert.False(result.Succeeded);
-        Assert.NotEmpty(result.Issues);
+        var failureIssue = Assert.Single(result.Issues);
+        Assert.Equal("$", failureIssue.Path);
+        Assert.Equal("Не удалось сохранить каталог.", failureIssue.Message);
+        Assert.DoesNotContain("simulated failure", failureIssue.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(failureIssue.TechnicalDetails);
+        Assert.Contains("simulated failure", failureIssue.TechnicalDetails, StringComparison.OrdinalIgnoreCase);
         await AssertCatalogVersionAsync(database, "1.0.0", 2);
 
         var repository = new CompatibilityRepository(database.Options);
@@ -933,9 +938,24 @@ public sealed class CompatibilityCatalogImporterTests
         var rollbackResult = await busyImporter.RollbackToPreviousVersionAsync();
 
         Assert.False(importResult.Succeeded);
-        Assert.NotEmpty(importResult.Issues);
+        var importIssue = Assert.Single(importResult.Issues);
+        Assert.Equal("$", importIssue.Path);
+        Assert.Equal("Не удалось сохранить каталог.", importIssue.Message);
+        Assert.DoesNotContain("SQLite", importIssue.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("locked", importIssue.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(importIssue.TechnicalDetails);
+        Assert.Contains("SQLite Error 5", importIssue.TechnicalDetails, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("database is locked", importIssue.TechnicalDetails, StringComparison.OrdinalIgnoreCase);
+
         Assert.False(rollbackResult.Succeeded);
-        Assert.NotEmpty(rollbackResult.Issues);
+        var rollbackIssue = Assert.Single(rollbackResult.Issues);
+        Assert.Equal("$", rollbackIssue.Path);
+        Assert.Equal("Не удалось восстановить предыдущую версию каталога.", rollbackIssue.Message);
+        Assert.DoesNotContain("SQLite", rollbackIssue.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("locked", rollbackIssue.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(rollbackIssue.TechnicalDetails);
+        Assert.Contains("SQLite Error 5", rollbackIssue.TechnicalDetails, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("database is locked", rollbackIssue.TechnicalDetails, StringComparison.OrdinalIgnoreCase);
 
         await lockConnection.CloseAsync();
         await AssertCatalogVersionAsync(database, "2.0.0", 2, catalogVersionsCount: 2);
@@ -965,7 +985,12 @@ public sealed class CompatibilityCatalogImporterTests
         var result = await importer.RollbackToPreviousVersionAsync();
 
         Assert.False(result.Succeeded);
-        Assert.NotEmpty(result.Issues);
+        var failureIssue = Assert.Single(result.Issues);
+        Assert.Equal("$", failureIssue.Path);
+        Assert.Equal("Не удалось восстановить предыдущую версию каталога.", failureIssue.Message);
+        Assert.DoesNotContain("simulated rollback failure", failureIssue.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(failureIssue.TechnicalDetails);
+        Assert.Contains("simulated rollback failure", failureIssue.TechnicalDetails, StringComparison.OrdinalIgnoreCase);
         await AssertCatalogVersionAsync(database, "2.0.0", 2, catalogVersionsCount: 2);
         var repository = new CompatibilityRepository(database.Options);
         var gameOneEntry = Assert.Single(await repository.GetEntriesBySteamAppIdAsync(100));

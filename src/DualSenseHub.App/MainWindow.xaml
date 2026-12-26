@@ -4,8 +4,37 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         mc:Ignorable="d"
-        Title="DualSense Hub" Height="680" Width="1050" MinHeight="520" MinWidth="760"
+        Title="DualSense Hub" Height="760" Width="1280" MinHeight="620" MinWidth="980"
         Background="#0B1020" Foreground="#E8ECF4" WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <DataTemplate x:Key="FeatureRowTemplate">
+            <Grid Margin="0,2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="{Binding FeatureLabel}"
+                           Foreground="#D7DDEA" TextWrapping="Wrap" />
+                <TextBlock Grid.Column="1" Text="{Binding ValueLabel}"
+                           Margin="10,0,0,0" FontWeight="SemiBold">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="#8FD3A8" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsNotSupported}" Value="True">
+                                    <Setter Property="Foreground" Value="#E28A8A" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsUnknown}" Value="True">
+                                    <Setter Property="Foreground" Value="#C9B06B" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+        </DataTemplate>
+    </Window.Resources>
+
     <Grid Margin="28">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -16,20 +45,30 @@
         </Grid.RowDefinitions>
 
         <DockPanel Grid.Row="0" Margin="0,0,0,22">
+            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="24,4,0,0">
+                <Button Content="Импорт JSON…" Command="{Binding ImportCatalogCommand}"
+                        MinWidth="145" Height="42" Margin="0,0,10,0"
+                        Background="#232D44" Foreground="#E8ECF4" BorderBrush="#3A4663" BorderThickness="1"
+                        Padding="16,8"
+                        ToolTip="Импортировать локальный JSON-каталог совместимости" />
+                <Button Content="Сканировать Steam" Command="{Binding ScanCommand}"
+                        MinWidth="170" Height="42"
+                        Background="#6D5DFB" Foreground="White" BorderThickness="0" Padding="16,8" />
+            </StackPanel>
             <StackPanel>
                 <TextBlock Text="DualSense Hub" FontSize="28" FontWeight="Bold" />
-                <TextBlock Text="Каталог игр Steam" Foreground="#9AA6BD" Margin="0,4,0,0" />
+                <TextBlock Text="Каталог игр Steam и локальная база совместимости" Foreground="#9AA6BD" Margin="0,4,0,0" />
             </StackPanel>
-            <Button Content="Сканировать Steam" Command="{Binding ScanCommand}"
-                    DockPanel.Dock="Right" MinWidth="170" Height="42" Margin="24,4,0,0"
-                    Background="#6D5DFB" Foreground="White" BorderThickness="0" Padding="16,8" />
         </DockPanel>
 
         <Border Grid.Row="1" Background="#141B2D" CornerRadius="10" Padding="18" Margin="0,0,0,18">
-            <StackPanel Orientation="Horizontal">
-                <TextBlock Text="Найдено игр" Foreground="#AAB5C8" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding Games.Count}" FontWeight="Bold" FontSize="18" Margin="10,0,24,0" VerticalAlignment="Center" />
-                <TextBlock Text="Сканирование и хранение выполняются локально." Foreground="#AAB5C8" VerticalAlignment="Center" />
+            <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="Найдено игр" Foreground="#AAB5C8" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding Games.Count}" FontWeight="Bold" FontSize="18" Margin="10,0,24,0" VerticalAlignment="Center" />
+                    <TextBlock Text="Сканирование, каталог и сведения о совместимости хранятся локально." Foreground="#AAB5C8" VerticalAlignment="Center" />
+                </StackPanel>
+                <TextBlock Text="{Binding ImportStatus}" Foreground="#9AA6BD" TextWrapping="Wrap" Margin="0,10,0,0" />
             </StackPanel>
         </Border>
 
@@ -40,17 +79,170 @@
                      BorderBrush="#303A50" BorderThickness="1" ToolTip="Поиск по названию или Steam AppID" />
         </DockPanel>
 
-        <DataGrid Grid.Row="3" ItemsSource="{Binding GamesView}" AutoGenerateColumns="False" IsReadOnly="True"
-                  HeadersVisibility="Column" GridLinesVisibility="None" Background="#141B2D" Foreground="#E8ECF4"
-                  BorderThickness="0" RowBackground="#141B2D" AlternatingRowBackground="#182136"
-                  CanUserAddRows="False" SelectionMode="Single" Margin="0,0,0,14">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="Игра" Binding="{Binding Name}" Width="2*" />
-                <DataGridTextColumn Header="Steam AppID" Binding="{Binding SteamAppId}" Width="120" />
-                <DataGridTextColumn Header="Версия" Binding="{Binding InstalledVersion}" Width="120" />
-                <DataGridTextColumn Header="Папка установки" Binding="{Binding InstallPath}" Width="3*" />
-            </DataGrid.Columns>
-        </DataGrid>
+        <Grid Grid.Row="3" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.05*" MinWidth="350" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="1.35*" MinWidth="420" />
+            </Grid.ColumnDefinitions>
+
+            <DataGrid Grid.Column="0" ItemsSource="{Binding GamesView}" AutoGenerateColumns="False" IsReadOnly="True"
+                      SelectedItem="{Binding SelectedGame, Mode=TwoWay}"
+                      HeadersVisibility="Column" GridLinesVisibility="None" Background="#141B2D" Foreground="#E8ECF4"
+                      BorderThickness="0" RowBackground="#141B2D" AlternatingRowBackground="#182136"
+                      CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Игра" Binding="{Binding Name}" Width="2*" />
+                    <DataGridTextColumn Header="Steam AppID" Binding="{Binding SteamAppId}" Width="110" />
+                    <DataGridTextColumn Header="Версия" Binding="{Binding InstalledVersion}" Width="90" />
+                    <DataGridTextColumn Header="Папка установки" Binding="{Binding InstallPath}" Width="2.5*" />
+                </DataGrid.Columns>
+            </DataGrid>
+
+            <Border Grid.Column="2" Background="#141B2D" CornerRadius="10" Padding="18">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                        <TextBlock Text="Совместимость" FontSize="19" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding SelectedGameTitle}"
+                                   Foreground="#D7DDEA" Margin="0,4,0,0" TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                            <TextBlock Text="Steam AppID: " Foreground="#9AA6BD" />
+                            <TextBlock Text="{Binding SelectedGameAppIdText}" Foreground="#9AA6BD" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <TextBlock DockPanel.Dock="Top" Text="{Binding CompatibilityMessage}" TextWrapping="Wrap" Margin="0,0,0,12">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="#AAB5C8" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCompatibilityLoading}" Value="True">
+                                        <Setter Property="Foreground" Value="#B9AEFF" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsCompatibilityEmpty}" Value="True">
+                                        <Setter Property="Foreground" Value="#E6C27A" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding CompatibilityHasError}" Value="True">
+                                        <Setter Property="Foreground" Value="#FF9B9B" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl ItemsSource="{Binding CompatibilityEntries}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="#182136" CornerRadius="8" Padding="14" Margin="0,0,0,12"
+                                            BorderBrush="#28334A" BorderThickness="1">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding SolutionKindLabel}" FontWeight="SemiBold"
+                                                       FontSize="16" Foreground="#CFC8FF" />
+
+                                            <WrapPanel Margin="0,8,0,0">
+                                                <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
+                                                    <TextBlock Text="{Binding CategoryLine}" Foreground="#DCE3F0" FontSize="12" />
+                                                </Border>
+                                                <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
+                                                    <TextBlock Text="{Binding SupportStatusLine}" Foreground="#DCE3F0" FontSize="12" />
+                                                </Border>
+                                                <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
+                                                    <TextBlock Text="{Binding TrustStatusLine}" Foreground="#DCE3F0" FontSize="12" />
+                                                </Border>
+                                            </WrapPanel>
+
+                                            <TextBlock Text="Ограничения" Foreground="#8C98AE" FontSize="11"
+                                                       FontWeight="SemiBold" Margin="0,8,0,3" />
+                                            <TextBlock Text="{Binding LimitationsText}" TextWrapping="Wrap"
+                                                       Foreground="#D7DDEA" />
+
+                                            <TextBlock Text="Функции DualSense" Foreground="#8C98AE" FontSize="11"
+                                                       FontWeight="SemiBold" Margin="0,12,0,3" />
+                                            <ItemsControl ItemsSource="{Binding Features}"
+                                                          ItemTemplate="{StaticResource FeatureRowTemplate}" />
+
+                                            <TextBlock Text="Подтверждающие источники" Foreground="#8C98AE" FontSize="11"
+                                                       FontWeight="SemiBold" Margin="0,12,0,3" />
+                                            <ItemsControl ItemsSource="{Binding Sources}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Margin="0,0,0,6">
+                                                            <TextBlock Text="{Binding Source}" FontWeight="SemiBold"
+                                                                       Foreground="#D7DDEA" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{Binding Reference}" Foreground="#AAB5C8"
+                                                                       TextWrapping="Wrap" />
+                                                            <TextBlock Text="{Binding RetrievedAtText}" Foreground="#7F8AA0"
+                                                                       FontSize="11" TextWrapping="Wrap" />
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock Text="Источники не указаны." Foreground="#8C98AE" FontStyle="Italic">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasNoSources}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+
+                                            <TextBlock Text="Связанные модификации" Foreground="#8C98AE" FontSize="11"
+                                                       FontWeight="SemiBold" Margin="0,12,0,3" />
+                                            <ItemsControl ItemsSource="{Binding Mods}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border Background="#11182A" CornerRadius="6" Padding="10"
+                                                                Margin="0,0,0,6" BorderBrush="#253048" BorderThickness="1">
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                                                           Foreground="#E8ECF4" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding VersionLine}" Foreground="#AAB5C8"
+                                                                           TextWrapping="Wrap" Margin="0,3,0,0" />
+                                                                <TextBlock Text="{Binding SourceUrlLine}" Foreground="#AAB5C8"
+                                                                           TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding SupportedGameVersionsLine}"
+                                                                           Foreground="#AAB5C8" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding LimitationsLine}" Foreground="#AAB5C8"
+                                                                           TextWrapping="Wrap" />
+                                                                <TextBlock Text="{Binding KnownConflictsLine}" Foreground="#AAB5C8"
+                                                                           TextWrapping="Wrap" />
+                                                                <TextBlock Text="Функции модификации" Foreground="#8C98AE" FontSize="11"
+                                                                           FontWeight="SemiBold" Margin="0,8,0,2" />
+                                                                <ItemsControl ItemsSource="{Binding Features}"
+                                                                              ItemTemplate="{StaticResource FeatureRowTemplate}" />
+                                                                <TextBlock Text="{Binding TrustStatusLine}" Foreground="#8C98AE"
+                                                                           FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock Text="Связанных модификаций нет." Foreground="#8C98AE" FontStyle="Italic">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasNoMods}" Value="True">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
 
         <TextBlock Grid.Row="4" Text="{Binding Status}" Foreground="#AAB5C8" TextWrapping="Wrap" />
     </Grid>
