@@ -6,8 +6,11 @@ namespace DualSenseHub.ModSearch;
 /// <c>apikey</c> header and is never stored or logged by this module.
 /// Per the Nexus Mods API Acceptable Use Policy, personal keys are tolerated only for
 /// personal use or testing builds; a public-facing application must be registered with
-/// Nexus Mods before release. Application-Name and Application-Version identify this
-/// client on every request and must never be blank or impersonate another application.
+/// Nexus Mods before release. Each owner or small test-group member must use their own
+/// personal key and never share one key; whether use by a circle of friends is covered
+/// should be clarified with support@nexusmods.com in advance. Application-Name and
+/// Application-Version identify this client on every request and must never be blank or
+/// impersonate another application.
 /// </summary>
 public sealed class NexusModsSearchOptions
 {

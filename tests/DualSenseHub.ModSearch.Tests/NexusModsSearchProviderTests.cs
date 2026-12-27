@@ -59,25 +59,35 @@ public sealed class NexusModsSearchProviderTests
     }
 
     [Fact]
-    public async Task SearchAsync_ResolvesGameDomainAndMapsOfficialResponse()
+    public void CreateHttpClientFactory_DisablesAutoRedirectsAndCookies()
     {
-        const string lookupJson = """
-            {
-              "data": {
-                "games": {
-                  "nodes": [
-                    { "name": "Starfield", "domainName": "starfield" }
-                  ]
-                }
-              }
-            }
-            """;
+        using var handler = NexusModsSearchProvider.CreateHttpMessageHandler();
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
+
+        using var client = NexusModsSearchProvider.CreateHttpClient();
+        Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
+    }
+
+    [Fact]
+    public void OptionsToString_DoesNotRevealApiKey()
+    {
+        var options = new NexusModsSearchOptions { ApiKey = "secret-local-key-123" };
+
+        Assert.DoesNotContain("secret-local-key-123", options.ToString() ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SearchAsync_ResolvesGameDomainMapsOfficialResponseAndUsesAllQueriesWithSharedGameFilter()
+    {
+        var keywords = new[] { "hud" };
+        var expectedQueries = ExpectedSearchQueries(keywords);
         var (provider, handler) = CreateProvider(Router(
-            lookupJson: lookupJson,
+            lookupJson: LookupJson(("Starfield", "starfield")),
             searchJson: WrapMods(ValidModJson)));
 
         var result = await provider.SearchAsync(
-            new ModSearchRequest("Starfield", 1716740, ["hud"], maxResultsPerSource: 25));
+            new ModSearchRequest("Starfield", 1716740, keywords, maxResultsPerSource: 25));
 
         Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
         Assert.Null(result.Message);
@@ -97,7 +107,7 @@ public sealed class NexusModsSearchProviderTests
         Assert.Null(candidate.Category);
         Assert.Equal(new[] { "Starfield" }, candidate.Tags);
 
-        Assert.Equal(2, handler.CallCount);
+        Assert.Equal(1 + expectedQueries.Length, handler.CallCount);
         var lookupRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == GraphQlEndpoint);
         Assert.Equal(HttpMethod.Post, lookupRequest.Method);
         Assert.Equal("application/json", lookupRequest.GetHeader("Accept"));
@@ -109,36 +119,32 @@ public sealed class NexusModsSearchProviderTests
         using (var lookupBody = JsonDocument.Parse(lookupRequest.Body!))
         {
             var root = lookupBody.RootElement;
-            Assert.Contains("games(filter:", root.GetProperty("query").GetString(), StringComparison.Ordinal);
-            Assert.Contains("nodes { name domainName }", root.GetProperty("query").GetString(), StringComparison.Ordinal);
+            var query = root.GetProperty("query").GetString();
+            Assert.NotNull(query);
+            Assert.Contains("games(filter:", query, StringComparison.Ordinal);
+            Assert.Contains("op: WILDCARD", query, StringComparison.Ordinal);
+            Assert.Contains("sort: [{ name: { direction: ASC } }]", query, StringComparison.Ordinal);
+            Assert.Contains("count: 50", query, StringComparison.Ordinal);
+            Assert.Contains("nodes { name domainName }", query, StringComparison.Ordinal);
             Assert.Equal("Starfield", root.GetProperty("variables").GetProperty("name").GetString());
         }
 
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        Assert.Equal(HttpMethod.Post, searchRequest.Method);
-        Assert.Equal("application/json", searchRequest.GetHeader("Accept"));
-        Assert.Equal("DualSenseHub-ModSearch", searchRequest.GetHeader("User-Agent"));
-        Assert.Equal("DualSenseHub", searchRequest.GetHeader("Application-Name"));
-        Assert.Equal("1.0.0", searchRequest.GetHeader("Application-Version"));
-        Assert.Null(searchRequest.GetHeader("apikey"));
-        Assert.StartsWith("application/json", searchRequest.GetContentHeader("Content-Type"), StringComparison.Ordinal);
-        using (var searchBody = JsonDocument.Parse(searchRequest.Body!))
+        AssertSearchBodies(handler, expectedQueries, "starfield", 25);
+        Assert.Contains("hud", expectedQueries);
+        foreach (var searchRequest in SearchRequests(handler))
         {
-            var root = searchBody.RootElement;
-            Assert.Equal("dual sense", root.GetProperty("query").GetString());
-            Assert.Equal("exclude", root.GetProperty("filters").GetProperty("adult").GetString());
-            Assert.Equal(
-                new[] { "starfield" },
-                root.GetProperty("filters").GetProperty("games").EnumerateArray().Select(item => item.GetString()));
-            var pagination = root.GetProperty("pagination");
-            Assert.Equal("page", pagination.GetProperty("type").GetString());
-            Assert.Equal(1, pagination.GetProperty("page").GetInt32());
-            Assert.Equal(25, pagination.GetProperty("page_size").GetInt32());
+            Assert.Equal(HttpMethod.Post, searchRequest.Method);
+            Assert.Equal("application/json", searchRequest.GetHeader("Accept"));
+            Assert.Equal("DualSenseHub-ModSearch", searchRequest.GetHeader("User-Agent"));
+            Assert.Equal("DualSenseHub", searchRequest.GetHeader("Application-Name"));
+            Assert.Equal("1.0.0", searchRequest.GetHeader("Application-Version"));
+            Assert.Null(searchRequest.GetHeader("apikey"));
+            Assert.StartsWith("application/json", searchRequest.GetContentHeader("Content-Type"), StringComparison.Ordinal);
         }
     }
 
     [Fact]
-    public async Task SearchAsync_WithCustomOptionsSendsApiKeyAndApplicationHeaders()
+    public async Task SearchAsync_WithCustomOptionsSendsApiKeyAndApplicationHeadersOnEveryRequest()
     {
         var (provider, handler) = CreateProvider(
             Router(lookupJson: HadesLookupJson, searchJson: WrapMods(ValidModJson)),
@@ -152,7 +158,7 @@ public sealed class NexusModsSearchProviderTests
         var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
         Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
-        Assert.Equal(2, handler.CallCount);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
         Assert.All(handler.Requests, request =>
         {
             Assert.Equal("test-nexus-key", request.GetHeader("apikey"));
@@ -170,84 +176,131 @@ public sealed class NexusModsSearchProviderTests
 
         await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
-        Assert.Equal(2, handler.CallCount);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
         Assert.All(handler.Requests, request => Assert.Null(request.GetHeader("apikey")));
     }
 
     [Fact]
-    public async Task SearchAsync_WithoutGameNameSkipsLookupAndOmitsGamesFilter()
+    public async Task SearchAsync_WithoutGameNameDoesNotCallHttpAndExplainsMissingName()
     {
-        var (provider, handler) = CreateProvider(Router(searchJson: WrapMods(ValidModJson)));
+        var (provider, handler) = CreateProvider(Router());
 
         var result = await provider.SearchAsync(new ModSearchRequest(null, 1145360, ["roguelike"], 12));
 
         Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
-        Assert.Single(result.Candidates);
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("название игры", result.Message);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData("®™")]
+    [InlineData("A®")]
+    public async Task SearchAsync_GameNameWithOnlyNeutralMarksDoesNotCallHttpAndIsReportedNotFound(string gameName)
+    {
+        var (provider, handler) = CreateProvider(Router());
+
+        var result = await provider.SearchAsync(new ModSearchRequest(gameName, null));
+
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("не найдена", result.Message);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SearchAsync_GameLookupPrefersExactMatchOverSequelDomain()
+    {
+        var expectedQueries = ExpectedSearchQueries(null);
+        var (provider, handler) = CreateProvider(Router(
+            lookupJson: LookupJson(("Hades II", "hades2"), ("Hades", "hades")),
+            searchJson: WrapMods()));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.Null(result.Message);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+        AssertSearchBodies(handler, expectedQueries, "hades", 30);
+        Assert.DoesNotContain(handler.Requests, request =>
+            request.RequestUri.AbsoluteUri == SearchEndpoint
+            && request.Body?.Contains("hades2", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task SearchAsync_GameLookupWithOnlySequelReturnsNotFoundWithoutSearch()
+    {
+        var (provider, handler) = CreateProvider(Router(
+            lookupJson: LookupJson(("Hades II", "hades2")),
+            search: (_, _) => throw new InvalidOperationException("Search must not run when the game is not found.")));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("не найдена", result.Message);
+        Assert.Contains("Hades", result.Message);
+        Assert.Null(result.RetryAfterAt);
         Assert.Equal(1, handler.CallCount);
-        var searchRequest = Assert.Single(handler.Requests);
-        Assert.Equal(SearchEndpoint, searchRequest.RequestUri.AbsoluteUri);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        var filters = body.RootElement.GetProperty("filters");
-        Assert.Equal("exclude", filters.GetProperty("adult").GetString());
-        Assert.False(filters.TryGetProperty("games", out _));
-        Assert.Equal(12, body.RootElement.GetProperty("pagination").GetProperty("page_size").GetInt32());
+        Assert.Empty(SearchRequests(handler));
     }
 
     [Fact]
-    public async Task SearchAsync_GameLookupPrefersExactGameMatch()
+    public async Task SearchAsync_GameLookupWithMultipleExactDomainsIsAmbiguousWithoutSearch()
     {
-        const string lookupJson = """
-            {
-              "data": {
-                "games": {
-                  "nodes": [
-                    { "name": "Hades II", "domainName": "hades2" },
-                    { "name": "Hades", "domainName": "hades" }
-                  ]
-                }
-              }
-            }
-            """;
         var (provider, handler) = CreateProvider(Router(
-            lookupJson: lookupJson,
-            searchJson: WrapMods(ValidModJson)));
+            lookupJson: LookupJson(("Hades", "hades"), ("Hades", "hades-alt")),
+            search: (_, _) => throw new InvalidOperationException("Search must not run when the match is ambiguous.")));
 
-        await provider.SearchAsync(new ModSearchRequest("Hades", null));
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        Assert.Equal(
-            new[] { "hades" },
-            body.RootElement.GetProperty("filters").GetProperty("games").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("неоднозначно", result.Message);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Empty(SearchRequests(handler));
     }
 
     [Fact]
-    public async Task SearchAsync_GameLookupIncludesAllPhraseMatchesWhenNoExactMatch()
+    public async Task SearchAsync_GameLookupWithDuplicateExactSameDomainResolves()
     {
-        const string lookupJson = """
-            {
-              "data": {
-                "games": {
-                  "nodes": [
-                    { "name": "The Witcher 3: Wild Hunt", "domainName": "witcher3" },
-                    { "name": "The Witcher 3 - PlayStation 4", "domainName": "witcher3playstation4" },
-                    { "name": "The Witcher 2", "domainName": "witcher2" }
-                  ]
-                }
-              }
-            }
-            """;
+        var expectedQueries = ExpectedSearchQueries(null);
         var (provider, handler) = CreateProvider(Router(
-            lookupJson: lookupJson,
-            searchJson: WrapMods(ValidModJson)));
+            lookupJson: LookupJson(("Hades", "hades"), ("Hades", "hades")),
+            searchJson: WrapMods()));
 
-        await provider.SearchAsync(new ModSearchRequest("The Witcher 3", null));
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        Assert.Equal(
-            new[] { "witcher3", "witcher3playstation4" },
-            body.RootElement.GetProperty("filters").GetProperty("games").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Null(result.Message);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+        AssertSearchBodies(handler, expectedQueries, "hades", 30);
+    }
+
+    [Fact]
+    public async Task SearchAsync_GameLookupWithNoMatchingGameDoesNotFallBackToGlobalSearch()
+    {
+        var (provider, handler) = CreateProvider(Router(
+            lookupJson: LookupJson(("Celeste", "celeste")),
+            search: (_, _) => throw new InvalidOperationException("Search must not run without a matched game.")));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("не найдена", result.Message);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Empty(SearchRequests(handler));
     }
 
     [Fact]
@@ -263,34 +316,37 @@ public sealed class NexusModsSearchProviderTests
                     { "name": "Uppercase", "domainName": "Hades" },
                     { "name": "", "domainName": "empty" },
                     { "name": "Celeste", "domainName": "celeste" },
+                    { "name": "Hades II", "domainName": "hades2" },
                     { "name": "Hades", "domainName": "hades" }
                   ]
                 }
               }
             }
             """;
+        var expectedQueries = ExpectedSearchQueries(null);
         var (provider, handler) = CreateProvider(Router(
             lookupJson: lookupJson,
-            searchJson: WrapMods(ValidModJson)));
+            searchJson: WrapMods()));
 
-        await provider.SearchAsync(new ModSearchRequest("Hades", null));
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        Assert.Equal(
-            new[] { "hades" },
-            body.RootElement.GetProperty("filters").GetProperty("games").EnumerateArray().Select(item => item.GetString()));
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Null(result.Message);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+        AssertSearchBodies(handler, expectedQueries, "hades", 30);
     }
 
     [Fact]
-    public async Task SearchAsync_GameLookupWithNoMatchingGameFallsBackToGlobalSearch()
+    public async Task SearchAsync_GameLookupWithOnlyMalformedNodesReturnsNotFoundWithoutSearch()
     {
         const string lookupJson = """
             {
               "data": {
                 "games": {
                   "nodes": [
-                    { "name": "Celeste", "domainName": "celeste" }
+                    "not an object",
+                    { "name": "Hades", "domainName": "../evil" },
+                    { "name": "", "domainName": "hades" }
                   ]
                 }
               }
@@ -298,41 +354,63 @@ public sealed class NexusModsSearchProviderTests
             """;
         var (provider, handler) = CreateProvider(Router(
             lookupJson: lookupJson,
-            searchJson: WrapMods(ValidModJson)));
+            search: (_, _) => throw new InvalidOperationException("Search must not run after malformed lookup nodes.")));
 
         var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
         Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
-        Assert.Equal(2, handler.CallCount);
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        Assert.False(body.RootElement.GetProperty("filters").TryGetProperty("games", out _));
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("не найдена", result.Message);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Empty(SearchRequests(handler));
     }
 
     [Fact]
-    public async Task SearchAsync_LookupGameCountIsCapped()
+    public async Task SearchAsync_MarvelSpiderManRejectsSequelsAndRemasteredWithoutSearch()
     {
-        var nodes = string.Join(
-            ",",
-            Enumerable.Range(1, 12).Select(index => $$"""{ "name": "Game {{index}}", "domainName": "game{{index}}" }"""));
-        var lookupJson = "{\"data\":{\"games\":{\"nodes\":[" + nodes + "]}}}";
         var (provider, handler) = CreateProvider(Router(
-            lookupJson: lookupJson,
-            searchJson: WrapMods(ValidModJson)));
+            lookupJson: LookupJson(
+                ("Marvel's Spider-Man 2", "marvelsspiderman2"),
+                ("Marvel's Spider-Man Remastered", "marvelsspidermanremastered"),
+                ("Marvel's Spider-Man: Miles Morales", "spidermanmilesmorales")),
+            search: (_, _) => throw new InvalidOperationException("Search must not run for non-exact game matches.")));
 
-        await provider.SearchAsync(new ModSearchRequest("Game", null));
+        var result = await provider.SearchAsync(new ModSearchRequest("Marvel’s Spider-Man", null));
 
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        var games = body.RootElement.GetProperty("filters").GetProperty("games").EnumerateArray()
-            .Select(item => item.GetString()).ToArray();
-        Assert.Equal(NexusModsSearchRequestBuilder.MaxGameDomains, games.Length);
-        Assert.Equal(
-            Enumerable.Range(1, 12)
-                .Select(index => $"game{index}")
-                .OrderBy(value => value, StringComparer.Ordinal)
-                .Take(NexusModsSearchRequestBuilder.MaxGameDomains),
-            games);
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.False(string.IsNullOrWhiteSpace(result.Message));
+        Assert.Contains("не найдена", result.Message);
+        Assert.Equal(1, handler.CallCount);
+        Assert.Empty(SearchRequests(handler));
+        Assert.Equal("Marvel's Spider-Man", GetLookupGameName(handler));
+    }
+
+    [Theory]
+    [InlineData("The Witcher® 3: Wild Hunt", "The Witcher 3: Wild Hunt", "The Witcher 3: Wild Hunt", "witcher3")]
+    [InlineData("DARK SOULS™ III", "DARK SOULS III", "DARK SOULS III", "darksoulsiii")]
+    [InlineData("Marvel’s Spider-Man", "Marvel's Spider-Man", "Marvel's Spider-Man", "marvelsspiderman")]
+    [InlineData("Assassin‘s Creed© II™", "Assassin's Creed II", "Assassin's Creed II", "assassinscreed2")]
+    public async Task SearchAsync_NormalizesGameNameForGraphQLLookupAndResolvesExactMatch(
+        string requestedGameName,
+        string expectedLookupName,
+        string nodeName,
+        string expectedDomain)
+    {
+        var expectedQueries = ExpectedSearchQueries(null);
+        var (provider, handler) = CreateProvider(Router(
+            lookupJson: LookupJson((nodeName, expectedDomain)),
+            searchJson: WrapMods()));
+
+        var result = await provider.SearchAsync(new ModSearchRequest(requestedGameName, null));
+
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Null(result.Message);
+        Assert.Equal(expectedLookupName, GetLookupGameName(handler));
+        Assert.DoesNotContain("®", handler.LastRequest!.Body!, StringComparison.Ordinal);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+        AssertSearchBodies(handler, expectedQueries, expectedDomain, 30);
     }
 
     [Theory]
@@ -403,35 +481,6 @@ public sealed class NexusModsSearchProviderTests
     }
 
     [Fact]
-    public async Task SearchAsync_GameLookupWithOnlyMalformedNodesFallsBackToGlobalSearch()
-    {
-        const string lookupJson = """
-            {
-              "data": {
-                "games": {
-                  "nodes": [
-                    "not an object",
-                    { "name": "Hades", "domainName": "../evil" },
-                    { "name": "", "domainName": "hades" }
-                  ]
-                }
-              }
-            }
-            """;
-        var (provider, handler) = CreateProvider(Router(
-            lookupJson: lookupJson,
-            searchJson: WrapMods()));
-
-        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
-
-        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
-        Assert.Equal(2, handler.CallCount);
-        var searchRequest = Assert.Single(handler.Requests, request => request.RequestUri.AbsoluteUri == SearchEndpoint);
-        using var body = JsonDocument.Parse(searchRequest.Body!);
-        Assert.False(body.RootElement.GetProperty("filters").TryGetProperty("games", out _));
-    }
-
-    [Fact]
     public async Task SearchAsync_ResponseWithoutBodyReturnsInvalidResponse()
     {
         var (provider, handler) = CreateProvider(Router(
@@ -445,6 +494,7 @@ public sealed class NexusModsSearchProviderTests
         Assert.False(string.IsNullOrWhiteSpace(result.Message));
         Assert.Null(result.RetryAfterAt);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
     }
 
     [Fact]
@@ -475,7 +525,8 @@ public sealed class NexusModsSearchProviderTests
         Assert.Empty(result.Candidates);
         Assert.Null(result.Message);
         Assert.Null(result.RetryAfterAt);
-        Assert.Equal(2, handler.CallCount);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+        Assert.Equal(ExpectedSearchQueries(null).Length, SearchRequests(handler).Length);
     }
 
     [Theory]
@@ -506,6 +557,7 @@ public sealed class NexusModsSearchProviderTests
         Assert.False(string.IsNullOrWhiteSpace(result.Message));
         Assert.Null(result.RetryAfterAt);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
     }
 
     [Fact]
@@ -577,15 +629,23 @@ public sealed class NexusModsSearchProviderTests
             missingGame,
             missingScopedId,
             validWithoutGameName);
+        var searchCalls = 0;
         var (provider, handler) = CreateProvider(Router(
             lookupJson: HadesLookupJson,
-            searchJson: searchJson));
+            search: (_, _) =>
+            {
+                searchCalls++;
+                return Task.FromResult(JsonResponse(
+                    HttpStatusCode.OK,
+                    searchCalls == 1 ? searchJson : WrapMods()));
+            }));
 
         var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
         Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
         Assert.Equal("Пропущено некорректных записей Nexus Mods: 11.", result.Message);
         Assert.Equal(3, result.Candidates.Count);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
 
         var full = result.Candidates[0];
         Assert.Equal("nexusmods:17983028068567", full.StableId);
@@ -619,7 +679,6 @@ public sealed class NexusModsSearchProviderTests
         Assert.Null(withoutGameName.Version);
         Assert.Null(withoutGameName.UpdatedAt);
         Assert.Empty(withoutGameName.Tags);
-        Assert.Equal(2, handler.CallCount);
     }
 
     [Fact]
@@ -637,6 +696,86 @@ public sealed class NexusModsSearchProviderTests
         Assert.Empty(result.Candidates);
         Assert.Equal("Nexus Mods вернул результаты без корректных данных или ссылок.", result.Message);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
+    }
+
+    [Fact]
+    public async Task SearchAsync_MergesQueriesAndDeduplicatesByStableIdKeepingFirstOccurrence()
+    {
+        var expectedQueries = ExpectedSearchQueries(null);
+        var searchHandler = SearchByQuery(query => query switch
+        {
+            "dual sense" => WrapMods(
+                ModJson("1", "Hades DualSense"),
+                ModJson("2", "Hades Second")),
+            "ps5" => WrapMods(
+                ModJson("1", "Changed Duplicate Title Must Not Replace First"),
+                ModJson("3", "PS5 Button Icons")),
+            "playstation" => WrapMods(
+                ModJson("2", "Hades Second Again"),
+                ModJson("4", "PlayStation Icons")),
+            _ => WrapMods()
+        });
+        var (provider, handler) = CreateProvider(Router(
+            lookupJson: HadesLookupJson,
+            search: searchHandler));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.Succeeded, result.Status);
+        Assert.Null(result.Message);
+        Assert.Equal(
+            new[] { "nexusmods:1", "nexusmods:2", "nexusmods:3", "nexusmods:4" },
+            result.Candidates.Select(candidate => candidate.StableId));
+        Assert.Equal(
+            new[]
+            {
+                "Hades DualSense",
+                "Hades Second",
+                "PS5 Button Icons",
+                "PlayStation Icons"
+            },
+            result.Candidates.Select(candidate => candidate.Title));
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+        AssertSearchBodies(handler, expectedQueries, "hades", 30);
+    }
+
+    [Fact]
+    public async Task SearchAsync_SharedTimeoutCoversMultipleSearchQueriesAndStopsFurtherRequests()
+    {
+        var observedQueries = new List<string>();
+        var handler = new StubHttpMessageHandler(Router(
+            lookup: (_, _) => Task.FromResult(JsonResponse(HttpStatusCode.OK, HadesLookupJson)),
+            search: async (request, cancellationToken) =>
+            {
+                var query = await ReadQueryAsync(request, cancellationToken);
+                observedQueries.Add(query);
+                if (query == "dual sense")
+                {
+                    return JsonResponse(HttpStatusCode.OK, WrapMods());
+                }
+
+                if (query == "ps5")
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+
+                throw new InvalidOperationException("No further query should run after the shared timeout.");
+            }));
+        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+        var provider = new NexusModsSearchProvider(
+            client,
+            new NexusModsSearchOptions { RequestTimeout = TimeSpan.FromMilliseconds(100) });
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.TimedOut, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.Equal("Nexus Mods не ответил вовремя.", result.Message);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Equal(new[] { "dual sense", "ps5" }, observedQueries);
+        Assert.Equal(3, handler.CallCount);
+        Assert.Equal(2, SearchRequests(handler).Length);
     }
 
     [Fact]
@@ -658,6 +797,7 @@ public sealed class NexusModsSearchProviderTests
         Assert.Equal(FixedNow.AddSeconds(120), result.RetryAfterAt);
         Assert.Contains("ограничил частоту запросов", result.Message);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
     }
 
     [Fact]
@@ -682,7 +822,51 @@ public sealed class NexusModsSearchProviderTests
     }
 
     [Fact]
-    public async Task SearchAsync_RateLimited429UsesEarliestFutureExhaustedWindowReset()
+    public async Task SearchAsync_RateLimited429WithPastRetryAfterHttpDateUsesCurrentTime()
+    {
+        var (provider, handler) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: (_, _) => Task.FromResult(JsonResponse(
+                    HttpStatusCode.TooManyRequests,
+                    """{ "title": "Too Many Requests" }""",
+                    response => response.Headers.TryAddWithoutValidation(
+                        "Retry-After",
+                        "Sat, 26 Dec 2026 10:15:00 GMT")))),
+            timeProvider: new FixedTimeProvider(FixedNow));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
+        Assert.Equal(FixedNow, result.RetryAfterAt);
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RateLimited429RetryAfterTakesPriorityOverResetHeaders()
+    {
+        var (provider, _) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: (_, _) => Task.FromResult(JsonResponse(
+                    HttpStatusCode.TooManyRequests,
+                    """{ "title": "Too Many Requests" }""",
+                    response =>
+                    {
+                        response.Headers.TryAddWithoutValidation("Retry-After", "120");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Hourly-Remaining", "0");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Hourly-Reset", "2026-12-26T10:35:00Z");
+                    }))),
+            timeProvider: new FixedTimeProvider(FixedNow));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
+        Assert.Equal(FixedNow.AddSeconds(120), result.RetryAfterAt);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RateLimited429UsesEarliestFutureResetHeaderWhenRetryAfterAbsent()
     {
         var (provider, handler) = CreateProvider(
             Router(
@@ -707,7 +891,7 @@ public sealed class NexusModsSearchProviderTests
     }
 
     [Fact]
-    public async Task SearchAsync_RateLimited429UsesExhaustedHourlyResetWithOffsetFormat()
+    public async Task SearchAsync_RateLimited429UsesHourlyResetWithOffsetFormat()
     {
         var (provider, handler) = CreateProvider(
             Router(
@@ -731,7 +915,31 @@ public sealed class NexusModsSearchProviderTests
     }
 
     [Fact]
-    public async Task SearchAsync_RateLimited429UsesExhaustedDailyResetWhenHourlyWindowHasBudget()
+    public async Task SearchAsync_RateLimited429WithHourlyResetEarlierThanNextHourUsesServerWindow()
+    {
+        var (provider, _) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: (_, _) => Task.FromResult(JsonResponse(
+                    HttpStatusCode.TooManyRequests,
+                    """{ "title": "Too Many Requests" }""",
+                    response =>
+                    {
+                        response.Headers.TryAddWithoutValidation("X-Rl-Daily-Remaining", "100");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Daily-Reset", "2026-12-27T00:00:00Z");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Hourly-Remaining", "0");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Hourly-Reset", "2026-12-26T10:35:00Z");
+                    }))),
+            timeProvider: new FixedTimeProvider(FixedNow));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 10, 35, 0, TimeSpan.Zero), result.RetryAfterAt);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RateLimited429DailyExhaustedWithHourlyBudgetUsesHourlyResetInsteadOfDailyReset()
     {
         var (provider, _) = CreateProvider(
             Router(
@@ -751,7 +959,30 @@ public sealed class NexusModsSearchProviderTests
         var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
         Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
-        Assert.Equal(new DateTimeOffset(2026, 12, 27, 0, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RateLimited429DailyResetOnlyUsesNextHourInsteadOfDailyReset()
+    {
+        var (provider, _) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: (_, _) => Task.FromResult(JsonResponse(
+                    HttpStatusCode.TooManyRequests,
+                    """{ "title": "Too Many Requests" }""",
+                    response =>
+                    {
+                        response.Headers.TryAddWithoutValidation("X-Rl-Daily-Remaining", "0");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Daily-Reset", "2026-12-27T00:00:00Z");
+                        response.Headers.TryAddWithoutValidation("X-Rl-Hourly-Remaining", "7");
+                    }))),
+            timeProvider: new FixedTimeProvider(FixedNow));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
     }
 
     [Theory]
@@ -822,6 +1053,32 @@ public sealed class NexusModsSearchProviderTests
         Assert.Equal(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
     }
 
+    [Fact]
+    public async Task SearchAsync_RateLimited429OnLaterQueryStopsOperationWithoutPartialResults()
+    {
+        var observedQueries = new List<string>();
+        var (provider, handler) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: async (request, cancellationToken) =>
+                {
+                    var query = await ReadQueryAsync(request, cancellationToken);
+                    observedQueries.Add(query);
+                    return query == "dual sense"
+                        ? JsonResponse(HttpStatusCode.OK, WrapMods(ValidModJson))
+                        : JsonResponse(HttpStatusCode.TooManyRequests, """{ "title": "Too Many Requests" }""");
+                }),
+            timeProvider: new FixedTimeProvider(FixedNow));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
+        Assert.Equal(new[] { "dual sense", "ps5" }, observedQueries);
+        Assert.Equal(3, handler.CallCount);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Unauthorized, "401")]
     [InlineData(HttpStatusCode.Forbidden, "403")]
@@ -843,6 +1100,30 @@ public sealed class NexusModsSearchProviderTests
         Assert.Contains(expectedStatusText, result.Message);
         Assert.Null(result.RetryAfterAt);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
+    }
+
+    [Fact]
+    public async Task SearchAsync_RedirectResponseIsFailedWithoutLeakingApiKey()
+    {
+        var (provider, handler) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: (_, _) => Task.FromResult(JsonResponse(
+                    HttpStatusCode.Found,
+                    string.Empty,
+                    response => response.Headers.TryAddWithoutValidation("Location", "https://evil.example/collect")))),
+            new NexusModsSearchOptions { ApiKey = "local-test-key-123" });
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.Failed, result.Status);
+        Assert.Empty(result.Candidates);
+        Assert.Contains("302", result.Message);
+        Assert.DoesNotContain("local-test-key-123", result.Message);
+        Assert.Equal(2, handler.CallCount);
+        Assert.All(handler.Requests, request =>
+            Assert.Equal("api.nexusmods.com", request.RequestUri.Host));
     }
 
     [Fact]
@@ -875,6 +1156,7 @@ public sealed class NexusModsSearchProviderTests
         Assert.Equal("Не удалось подключиться к Nexus Mods.", result.Message);
         Assert.DoesNotContain("sensitive", result.Message);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
     }
 
     [Fact]
@@ -991,7 +1273,7 @@ public sealed class NexusModsSearchProviderTests
                 return new HttpResponseMessage(HttpStatusCode.OK);
             }));
         var activeProvider = new NexusModsSearchProvider(
-            new HttpClient(activeHandler),
+            new HttpClient(activeHandler) { Timeout = Timeout.InfiniteTimeSpan },
             new NexusModsSearchOptions { RequestTimeout = TimeSpan.FromSeconds(30) });
         using var cancellation = new CancellationTokenSource();
         var searchTask = activeProvider.SearchAsync(new ModSearchRequest("Hades", null), cancellation.Token);
@@ -1014,6 +1296,7 @@ public sealed class NexusModsSearchProviderTests
         Assert.Equal(ModSearchSourceStatus.InvalidResponse, result.Status);
         Assert.Equal("Nexus Mods вернул слишком большой ответ поиска.", result.Message);
         Assert.Equal(2, handler.CallCount);
+        Assert.Single(SearchRequests(handler));
     }
 
     [Fact]
@@ -1081,7 +1364,156 @@ public sealed class NexusModsSearchProviderTests
         Assert.Equal(ModSearchSourceStatus.Succeeded, state.Status);
         Assert.Equal(1, state.ResultCount);
         Assert.Null(state.Message);
-        Assert.Equal(2, handler.CallCount);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SearchAsync_WithServiceAcceptsPlaystationAliasesAndTriggerModsWithoutDualSenseKeyword()
+    {
+        var searchHandler = SearchByQuery(query => query switch
+        {
+            "ps4" => WrapMods(ModJson(
+                "14",
+                "PS4 Button Icons",
+                domain: "cyberpunk2077",
+                gameName: "Cyberpunk 2077",
+                scopedId: "14")),
+            "ps5" => WrapMods(ModJson(
+                "10",
+                "PS5 Button Icons",
+                domain: "cyberpunk2077",
+                gameName: "Cyberpunk 2077",
+                scopedId: "10")),
+            "ps icons" => WrapMods(ModJson(
+                "16",
+                "PS Icons",
+                domain: "cyberpunk2077",
+                gameName: "Cyberpunk 2077",
+                scopedId: "16")),
+            "playstation" => WrapMods(
+                ModJson(
+                    "12",
+                    "Playstation Prompts",
+                    domain: "cyberpunk2077",
+                    gameName: "Cyberpunk 2077",
+                    scopedId: "12"),
+                ModJson(
+                    "15",
+                    "Button Icons Pack",
+                    domain: "cyberpunk2077",
+                    gameName: "Cyberpunk 2077",
+                    scopedId: "15")),
+            "adaptive trigger" => WrapMods(ModJson(
+                "11",
+                "Adaptive Triggers for Cyberpunk",
+                domain: "cyberpunk2077",
+                gameName: "Cyberpunk 2077",
+                scopedId: "11")),
+            _ => WrapMods()
+        });
+        var handler = new StubHttpMessageHandler(Router(
+            lookupJson: LookupJson(("Cyberpunk 2077", "cyberpunk2077")),
+            search: searchHandler));
+        var provider = new NexusModsSearchProvider(new HttpClient(handler));
+        var service = new ModSearchService(new FakeCompatibilityRepository(), [provider]);
+
+        var response = await service.SearchAsync(new ModSearchRequest("Cyberpunk 2077", null));
+
+        Assert.False(response.HasSourceFailures);
+        Assert.Equal(5, response.Results.Count);
+        Assert.DoesNotContain(response.Results, result => result.StableId == "nexusmods:15");
+        foreach (var (id, expectedTitle) in new[]
+                 {
+                     ("14", "PS4 Button Icons"),
+                     ("10", "PS5 Button Icons"),
+                     ("16", "PS Icons"),
+                     ("12", "Playstation Prompts")
+                 })
+        {
+            var result = Assert.Single(response.Results, item => item.StableId == $"nexusmods:{id}");
+            Assert.Equal(expectedTitle, result.Title);
+            Assert.Equal(CompatibilityTrustStatus.Unverified, result.TrustStatus);
+            Assert.Equal(new[] { "playstation icons" }, result.MatchedTerms);
+            Assert.DoesNotContain("dualsense", result.MatchedTerms, StringComparer.OrdinalIgnoreCase);
+        }
+
+        var triggers = Assert.Single(response.Results, result => result.StableId == "nexusmods:11");
+        Assert.Equal("Adaptive Triggers for Cyberpunk", triggers.Title);
+        Assert.Equal(CompatibilityTrustStatus.Unverified, triggers.TrustStatus);
+        Assert.Equal(new[] { "adaptive triggers" }, triggers.MatchedTerms);
+        Assert.DoesNotContain("dualsense", triggers.MatchedTerms, StringComparer.OrdinalIgnoreCase);
+
+        var state = Assert.Single(response.Sources, source => source.SourceId == "nexusmods");
+        Assert.Equal(ModSearchSourceStatus.Succeeded, state.Status);
+        Assert.Equal(5, state.ResultCount);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SearchAsync_AgainstTokenRequiringApiFindsExpectedModsAndExcludesGenericButtonIcons()
+    {
+        var catalog = new (string Id, string Name)[]
+        {
+            ("101", "DualSense Support"),
+            ("102", "Gyro Aiming"),
+            ("103", "PS4 Button Icons"),
+            ("104", "PS Icons"),
+            ("105", "Playstation Prompts"),
+            ("106", "Button Icons Pack")
+        };
+        var observedQueries = new List<string>();
+        var handler = new StubHttpMessageHandler(Router(
+            lookupJson: LookupJson(("Cyberpunk 2077", "cyberpunk2077")),
+            search: async (request, cancellationToken) =>
+            {
+                var query = await ReadQueryAsync(request, cancellationToken);
+                observedQueries.Add(query);
+                var matchingMods = catalog
+                    .Where(mod => ModNameContainsAllQueryTokens(mod.Name, query))
+                    .Select(mod => ModJson(
+                        mod.Id,
+                        mod.Name,
+                        domain: "cyberpunk2077",
+                        gameName: "Cyberpunk 2077",
+                        scopedId: mod.Id))
+                    .ToArray();
+                return JsonResponse(HttpStatusCode.OK, WrapMods(matchingMods));
+            }));
+        var provider = new NexusModsSearchProvider(new HttpClient(handler));
+        var service = new ModSearchService(new FakeCompatibilityRepository(), [provider]);
+
+        var response = await service.SearchAsync(new ModSearchRequest("Cyberpunk 2077", null));
+
+        Assert.False(response.HasSourceFailures);
+        Assert.Equal(ExpectedSearchQueries(null), observedQueries);
+        Assert.Equal(5, response.Results.Count);
+        Assert.DoesNotContain(response.Results, result => result.StableId == "nexusmods:106");
+
+        var dualSense = Assert.Single(response.Results, result => result.StableId == "nexusmods:101");
+        Assert.Equal("DualSense Support", dualSense.Title);
+        Assert.Equal(new[] { "dualsense" }, dualSense.MatchedTerms);
+
+        var gyro = Assert.Single(response.Results, result => result.StableId == "nexusmods:102");
+        Assert.Equal("Gyro Aiming", gyro.Title);
+        Assert.Equal(new[] { "gyroscope" }, gyro.MatchedTerms);
+
+        foreach (var (id, expectedTitle) in new[]
+                 {
+                     ("103", "PS4 Button Icons"),
+                     ("104", "PS Icons"),
+                     ("105", "Playstation Prompts")
+                 })
+        {
+            var result = Assert.Single(response.Results, item => item.StableId == $"nexusmods:{id}");
+            Assert.Equal(expectedTitle, result.Title);
+            Assert.Equal(new[] { "playstation icons" }, result.MatchedTerms);
+            Assert.Equal(CompatibilityTrustStatus.Unverified, result.TrustStatus);
+        }
+
+        var state = Assert.Single(response.Sources, source => source.SourceId == "nexusmods");
+        Assert.Equal(ModSearchSourceStatus.Succeeded, state.Status);
+        Assert.Equal(5, state.ResultCount);
+        Assert.Equal(ExpectedCallCount(), handler.CallCount);
     }
 
     [Fact]
@@ -1106,6 +1538,15 @@ public sealed class NexusModsSearchProviderTests
         Assert.Throws<ArgumentException>(() => new NexusModsSearchProvider(
             httpClient,
             new NexusModsSearchOptions { ApiKey = "has space" }));
+        var nonAsciiKeyError = Assert.Throws<ArgumentException>(() => new NexusModsSearchProvider(
+            httpClient,
+            new NexusModsSearchOptions { ApiKey = "секретный-ключ" }));
+        Assert.Contains("ASCII", nonAsciiKeyError.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("секретный-ключ", nonAsciiKeyError.Message, StringComparison.Ordinal);
+        var nonAsciiLatinKeyError = Assert.Throws<ArgumentException>(() => new NexusModsSearchProvider(
+            httpClient,
+            new NexusModsSearchOptions { ApiKey = "key-é" }));
+        Assert.Contains("ASCII", nonAsciiLatinKeyError.Message, StringComparison.Ordinal);
 
         Assert.Throws<ArgumentException>(() => new NexusModsSearchProvider(
             httpClient,
@@ -1133,7 +1574,7 @@ public sealed class NexusModsSearchProviderTests
         TimeProvider? timeProvider = null)
     {
         var handler = new StubHttpMessageHandler(responder);
-        var client = new HttpClient(handler);
+        var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         return (new NexusModsSearchProvider(client, options, timeProvider), handler);
     }
 
@@ -1178,6 +1619,133 @@ public sealed class NexusModsSearchProviderTests
 
             throw new InvalidOperationException($"Unexpected request URI: {uri}");
         };
+    }
+
+    private static Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> SearchByQuery(
+        Func<string, string> payloadForQuery)
+    {
+        return async (request, cancellationToken) =>
+        {
+            var query = await ReadQueryAsync(request, cancellationToken);
+            return JsonResponse(HttpStatusCode.OK, payloadForQuery(query));
+        };
+    }
+
+    private static async Task<string> ReadQueryAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        var body = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(body);
+        return document.RootElement.GetProperty("query").GetString()!;
+    }
+
+    private static CapturedRequest[] SearchRequests(StubHttpMessageHandler handler)
+    {
+        return handler.Requests
+            .Where(request => request.RequestUri.AbsoluteUri == SearchEndpoint)
+            .ToArray();
+    }
+
+    private static bool ModNameContainsAllQueryTokens(string modName, string query)
+    {
+        var nameTokens = ModSearchText.Tokenize(modName);
+        var queryTokens = ModSearchText.Tokenize(query);
+        return queryTokens.Length > 0
+            && queryTokens.All(queryToken => nameTokens.Any(
+                nameToken => nameToken.Contains(queryToken, StringComparison.Ordinal)));
+    }
+
+    private static string[] ExpectedSearchQueries(IReadOnlyList<string>? keywords)
+    {
+        return NexusModsSearchRequestBuilder.BuildSearchQueries(keywords).ToArray();
+    }
+
+    private static int ExpectedCallCount(IReadOnlyList<string>? keywords = null)
+    {
+        return 1 + ExpectedSearchQueries(keywords).Length;
+    }
+
+    private static void AssertSearchBodies(
+        StubHttpMessageHandler handler,
+        IReadOnlyList<string> expectedQueries,
+        string expectedDomain,
+        int expectedPageSize)
+    {
+        var requests = SearchRequests(handler);
+        Assert.Equal(expectedQueries.Count, requests.Length);
+        for (var index = 0; index < requests.Length; index++)
+        {
+            using var document = JsonDocument.Parse(requests[index].Body!);
+            var root = document.RootElement;
+            Assert.Equal(expectedQueries[index], root.GetProperty("query").GetString());
+            var filters = root.GetProperty("filters");
+            Assert.Equal("exclude", filters.GetProperty("adult").GetString());
+            Assert.Equal(
+                new[] { expectedDomain },
+                filters.GetProperty("games").EnumerateArray().Select(item => item.GetString()));
+            var pagination = root.GetProperty("pagination");
+            Assert.Equal("page", pagination.GetProperty("type").GetString());
+            Assert.Equal(1, pagination.GetProperty("page").GetInt32());
+            Assert.Equal(expectedPageSize, pagination.GetProperty("page_size").GetInt32());
+        }
+    }
+
+    private static string GetLookupGameName(StubHttpMessageHandler handler)
+    {
+        var lookupRequest = Assert.Single(handler.Requests, request =>
+            request.RequestUri.AbsoluteUri == GraphQlEndpoint);
+        using var document = JsonDocument.Parse(lookupRequest.Body!);
+        return document.RootElement.GetProperty("variables").GetProperty("name").GetString()!;
+    }
+
+    private static string LookupJson(params (string Name, string Domain)[] nodes)
+    {
+        return JsonSerializer.Serialize(new
+        {
+            data = new
+            {
+                games = new
+                {
+                    nodes = nodes.Select(node => new Dictionary<string, string>
+                    {
+                        ["name"] = node.Name,
+                        ["domainName"] = node.Domain
+                    }).ToArray()
+                }
+            }
+        });
+    }
+
+    private static string ModJson(
+        string? id,
+        string name,
+        string domain = "hades",
+        string gameName = "Hades",
+        string scopedId = "1",
+        string? summary = null)
+    {
+        var payload = new Dictionary<string, object?>
+        {
+            ["game_scoped_id"] = scopedId,
+            ["game"] = new Dictionary<string, object?>
+            {
+                ["domain_name"] = domain,
+                ["name"] = gameName
+            },
+            ["name"] = name
+        };
+        if (id is not null)
+        {
+            payload["id"] = id;
+        }
+
+        if (summary is not null)
+        {
+            payload["summary"] = summary;
+        }
+
+        return JsonSerializer.Serialize(payload);
     }
 
     private static string WrapMods(params string[] mods)

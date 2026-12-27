@@ -20,7 +20,7 @@ internal static class ModSearchTerms
         CreateTerm("dualsense", 20, "dualsense", "dual sense", "dualsensex", "dualsensemod"),
         CreateTerm("adaptive triggers", 10, "adaptive triggers", "adaptive trigger"),
         CreateTerm("haptic feedback", 10, "haptic feedback", "haptic", "haptics"),
-        CreateTerm("playstation icons", 10, "playstation icons", "playstation icon", "ps icons", "ps icon", "ps5 icons", "ps5 icon", "playstation button prompts", "ps button prompts"),
+        CreateTerm("playstation icons", 10, "playstation icons", "playstation icon", "ps icons", "ps icon", "ps4 icons", "ps4 icon", "ps5 icons", "ps5 icon", "ps4 button icons", "ps4 button icon", "ps5 button icons", "ps5 button icon", "ps button icons", "ps button icon", "playstation button icons", "playstation button icon", "playstation prompts", "playstation prompt", "ps4 prompts", "ps4 prompt", "ps5 prompts", "ps5 prompt", "ps prompts", "ps prompt", "playstation button prompts", "playstation button prompt", "ps button prompts", "ps button prompt"),
         CreateTerm("controller speaker", 10, "controller speaker", "controller speakers"),
         CreateTerm("gyroscope", 10, "gyroscope", "gyro")
     ];

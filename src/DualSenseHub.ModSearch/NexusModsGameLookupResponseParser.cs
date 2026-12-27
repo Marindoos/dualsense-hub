@@ -2,17 +2,41 @@ using System.Text.Json;
 
 namespace DualSenseHub.ModSearch;
 
+internal enum NexusGameLookupMatch
+{
+    NotFound,
+    Matched,
+    Ambiguous
+}
+
 /// <summary>
-/// Result of parsing the official GraphQL game lookup used to resolve Nexus Mods game domains.
+/// Result of parsing the official GraphQL game lookup used to resolve a single Nexus Mods game domain.
+/// Exact normalized token equality is required; sequels and other partial matches are rejected.
 /// </summary>
 internal sealed record NexusModsGameLookupParseResult(
     bool IsValid,
-    IReadOnlyList<string> Domains,
+    NexusGameLookupMatch Match,
+    string? Domain,
     string? ErrorMessage)
 {
     public static NexusModsGameLookupParseResult Invalid(string errorMessage)
     {
-        return new NexusModsGameLookupParseResult(false, [], errorMessage);
+        return new NexusModsGameLookupParseResult(false, NexusGameLookupMatch.NotFound, null, errorMessage);
+    }
+
+    public static NexusModsGameLookupParseResult NotFound()
+    {
+        return new NexusModsGameLookupParseResult(true, NexusGameLookupMatch.NotFound, null, null);
+    }
+
+    public static NexusModsGameLookupParseResult Matched(string domain)
+    {
+        return new NexusModsGameLookupParseResult(true, NexusGameLookupMatch.Matched, domain, null);
+    }
+
+    public static NexusModsGameLookupParseResult Ambiguous()
+    {
+        return new NexusModsGameLookupParseResult(true, NexusGameLookupMatch.Ambiguous, null, null);
     }
 }
 
@@ -76,10 +100,7 @@ internal static class NexusModsGameLookupResponseParser
                 }
             }
 
-            return new NexusModsGameLookupParseResult(
-                true,
-                SelectDomains(games, requestedGameName),
-                null);
+            return SelectGame(games, requestedGameName);
         }
     }
 
@@ -114,53 +135,44 @@ internal static class NexusModsGameLookupResponseParser
         return true;
     }
 
-    private static IReadOnlyList<string> SelectDomains(
+    private static NexusModsGameLookupParseResult SelectGame(
         IReadOnlyList<(string Name, string Domain)> games,
         string? requestedGameName)
     {
         if (games.Count == 0)
         {
-            return [];
+            return NexusModsGameLookupParseResult.NotFound();
         }
 
-        if (string.IsNullOrWhiteSpace(requestedGameName))
-        {
-            return FinalizeDomains(games.Select(game => game.Domain));
-        }
-
-        var namePhrases = ModSearchText.GetGameNamePhrases(requestedGameName);
+        var normalizedRequestedName = NexusModsSearchRequestBuilder.NormalizeGameNameForLookup(requestedGameName);
+        var namePhrases = ModSearchText.GetGameNamePhrases(normalizedRequestedName);
         if (namePhrases.Length == 0)
         {
-            return [];
+            return NexusModsGameLookupParseResult.NotFound();
         }
 
-        var matched = new List<(string Name, string Domain)>();
-        var exact = new List<(string Name, string Domain)>();
-        foreach (var game in games)
-        {
-            var gameTokens = ModSearchText.Tokenize(game.Name);
-            if (!namePhrases.Any(phrase => ModSearchText.ContainsExactPhrase(gameTokens, phrase)))
+        // Only exact token matches are accepted (a leading article may be omitted). Partial
+        // matches such as "Hades" against "Hades II" are never treated as the requested game.
+        var exactDomains = games
+            .Where(game =>
             {
-                continue;
-            }
-
-            matched.Add(game);
-            if (namePhrases.Any(phrase => gameTokens.AsSpan().SequenceEqual(phrase)))
-            {
-                exact.Add(game);
-            }
-        }
-
-        var selected = exact.Count > 0 ? exact : matched;
-        return FinalizeDomains(selected.Select(game => game.Domain));
-    }
-
-    private static IReadOnlyList<string> FinalizeDomains(IEnumerable<string> domains)
-    {
-        return domains
+                // Normalize node names the same way as the requested name so trademark
+                // marks and apostrophe variants in API data cannot defeat exact matching.
+                var normalizedGameName =
+                    NexusModsSearchRequestBuilder.NormalizeGameNameForLookup(game.Name);
+                var gameTokens = ModSearchText.Tokenize(normalizedGameName);
+                return namePhrases.Any(phrase => gameTokens.AsSpan().SequenceEqual(phrase));
+            })
+            .Select(game => game.Domain)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(domain => domain, StringComparer.Ordinal)
-            .Take(NexusModsSearchRequestBuilder.MaxGameDomains)
             .ToArray();
+
+        return exactDomains.Length switch
+        {
+            0 => NexusModsGameLookupParseResult.NotFound(),
+            1 => NexusModsGameLookupParseResult.Matched(exactDomains[0]),
+            _ => NexusModsGameLookupParseResult.Ambiguous()
+        };
     }
 }

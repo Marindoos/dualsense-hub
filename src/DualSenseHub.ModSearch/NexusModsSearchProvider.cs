@@ -9,9 +9,10 @@ namespace DualSenseHub.ModSearch;
 
 /// <summary>
 /// Searches public Nexus Mods mods through the official v3 API search endpoint.
-/// The game domain is resolved through the official GraphQL games query so that
-/// <c>filters.games</c> can scope results to the requested game. No HTML scraping is used.
-/// An optional personal API key is sent only as the <c>apikey</c> header and never stored.
+/// The game domain is resolved through the official GraphQL games query so that every search
+/// request uses the same <c>filters.games</c> game scope; unresolved or ambiguous games are
+/// reported without falling back to an unscoped search. No HTML scraping is used.
+/// An optional personal API key is sent only as the <c>apikey</c> header and never stored or logged.
 /// Candidates expose only verifiable source metadata; the service presents them as
 /// <see cref="CompatibilityTrustStatus.Unverified"/> findings.
 /// </summary>
@@ -30,6 +31,8 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
     private const string ConnectionFailureMessage = "Не удалось подключиться к Nexus Mods.";
     private const string ResponseFailureMessage = "Не удалось получить ответ Nexus Mods.";
     private const string TooLargeMessage = "Nexus Mods вернул слишком большой ответ поиска.";
+    private const string NoGameNameMessage =
+        "Nexus Mods: название игры не указано, поэтому игру нельзя сопоставить с Nexus Mods; поиск не выполнен.";
 
     private static readonly Uri SearchEndpoint =
         new("https://api.nexusmods.com/v3/mods/search", UriKind.Absolute);
@@ -44,6 +47,12 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
     private readonly NexusModsSearchOptions _options;
     private readonly TimeProvider _timeProvider;
 
+    /// <summary>
+    /// Creates a provider over an injected <see cref="HttpClient"/>.
+    /// The caller remains responsible for transport security. For API-key safety, create the client
+    /// through <see cref="CreateHttpClient"/> (or otherwise disable automatic redirects and cookies),
+    /// because this provider cannot disable automatic redirects on an externally constructed client.
+    /// </summary>
     public NexusModsSearchProvider(
         HttpClient httpClient,
         NexusModsSearchOptions? options = null,
@@ -60,6 +69,29 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
 
     public string DisplayName => DefaultDisplayName;
 
+    /// <summary>
+    /// Creates the safe default <see cref="HttpClient"/> for the Nexus provider: automatic redirects
+    /// and cookies are disabled so the optional <c>apikey</c> header cannot be forwarded to another host.
+    /// The provider enforces timeouts itself with a linked cancellation token.
+    /// </summary>
+    public static HttpClient CreateHttpClient()
+    {
+        var client = new HttpClient(CreateHttpMessageHandler(), disposeHandler: true)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        return client;
+    }
+
+    internal static SocketsHttpHandler CreateHttpMessageHandler()
+    {
+        return new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false
+        };
+    }
+
     public async Task<ModSearchProviderResult> SearchAsync(
         ModSearchRequest request,
         CancellationToken cancellationToken = default)
@@ -72,49 +104,86 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
 
         try
         {
-            IReadOnlyList<string> gameDomains = [];
-            if (request.GameName is not null)
+            if (string.IsNullOrWhiteSpace(request.GameName))
             {
-                var lookup = await LookupGameDomainsAsync(request.GameName, timeoutCts.Token).ConfigureAwait(false);
-                if (lookup.Failure is not null)
+                return UnresolvedGameResult(NoGameNameMessage);
+            }
+
+            var originalGameName = request.GameName;
+            var normalizedGameName = NexusModsSearchRequestBuilder.NormalizeGameNameForLookup(originalGameName);
+            if (!NexusModsSearchRequestBuilder.IsUsableGameLookupName(normalizedGameName))
+            {
+                return GameNotFoundResult(originalGameName);
+            }
+
+            var lookup = await LookupGameDomainAsync(normalizedGameName, timeoutCts.Token).ConfigureAwait(false);
+            if (lookup.Failure is not null)
+            {
+                return lookup.Failure;
+            }
+
+            if (lookup.Match == NexusGameLookupMatch.NotFound)
+            {
+                return GameNotFoundResult(originalGameName);
+            }
+
+            if (lookup.Match == NexusGameLookupMatch.Ambiguous)
+            {
+                return UnresolvedGameResult(
+                    $"Nexus Mods: сопоставление игры «{originalGameName}» с Nexus Mods неоднозначно; поиск не выполнен.");
+            }
+
+            var gameDomain = lookup.Domain
+                ?? throw new InvalidOperationException("Game lookup succeeded without a domain.");
+            var queries = NexusModsSearchRequestBuilder.BuildSearchQueries(request.Keywords);
+            var candidates = new List<ModSearchCandidate>();
+            var seenStableIds = new HashSet<string>(StringComparer.Ordinal);
+            var skippedItems = 0;
+
+            foreach (var query in queries)
+            {
+                var body = NexusModsSearchRequestBuilder.BuildSearchBody(
+                    query,
+                    request.MaxResultsPerSource,
+                    new[] { gameDomain });
+                using var requestMessage = BuildRequest(SearchEndpoint, body);
+                using var response = await _httpClient
+                    .SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+                    .ConfigureAwait(false);
+
+                if (response.StatusCode != HttpStatusCode.OK)
                 {
-                    return lookup.Failure;
+                    return await ClassifyErrorResponseAsync(response).ConfigureAwait(false);
                 }
 
-                gameDomains = lookup.Domains;
-            }
+                var responseBody = await ReadBodyAsync(response.Content, timeoutCts.Token).ConfigureAwait(false);
+                if (responseBody is null)
+                {
+                    return Failure(ModSearchSourceStatus.InvalidResponse, TooLargeMessage);
+                }
 
-            var body = NexusModsSearchRequestBuilder.BuildSearchBody(
-                request.MaxResultsPerSource,
-                gameDomains);
-            using var requestMessage = BuildRequest(SearchEndpoint, body);
-            using var response = await _httpClient
-                .SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
-                .ConfigureAwait(false);
+                var parsed = NexusModsSearchResponseParser.Parse(responseBody);
+                if (!parsed.IsValid)
+                {
+                    return Failure(
+                        ModSearchSourceStatus.InvalidResponse,
+                        parsed.ErrorMessage ?? "Nexus Mods вернул некорректные данные поиска.");
+                }
 
-            if (response.StatusCode != HttpStatusCode.OK)
-            {
-                return await ClassifyErrorResponseAsync(response).ConfigureAwait(false);
-            }
-
-            var responseBody = await ReadBodyAsync(response.Content, timeoutCts.Token).ConfigureAwait(false);
-            if (responseBody is null)
-            {
-                return Failure(ModSearchSourceStatus.InvalidResponse, TooLargeMessage);
-            }
-
-            var parsed = NexusModsSearchResponseParser.Parse(responseBody);
-            if (!parsed.IsValid)
-            {
-                return Failure(
-                    ModSearchSourceStatus.InvalidResponse,
-                    parsed.ErrorMessage ?? "Nexus Mods вернул некорректные данные поиска.");
+                skippedItems += parsed.SkippedItems;
+                foreach (var candidate in parsed.Candidates)
+                {
+                    if (seenStableIds.Add(candidate.StableId))
+                    {
+                        candidates.Add(candidate);
+                    }
+                }
             }
 
             return new ModSearchProviderResult(
-                parsed.Candidates,
+                candidates,
                 ModSearchSourceStatus.Succeeded,
-                BuildSuccessMessage(parsed),
+                BuildSuccessMessage(skippedItems),
                 null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -135,11 +204,11 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
         }
     }
 
-    private async Task<GameLookupOutcome> LookupGameDomainsAsync(
-        string gameName,
+    private async Task<GameLookupOutcome> LookupGameDomainAsync(
+        string normalizedGameName,
         CancellationToken cancellationToken)
     {
-        var body = NexusModsSearchRequestBuilder.BuildGameLookupBody(gameName);
+        var body = NexusModsSearchRequestBuilder.BuildGameLookupBody(normalizedGameName);
         using var requestMessage = BuildRequest(GameLookupEndpoint, body);
         using var response = await _httpClient
             .SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
@@ -147,28 +216,33 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
 
         if (response.StatusCode != HttpStatusCode.OK)
         {
-            return new GameLookupOutcome([], await ClassifyErrorResponseAsync(response).ConfigureAwait(false));
+            return new GameLookupOutcome(
+                null,
+                NexusGameLookupMatch.NotFound,
+                await ClassifyErrorResponseAsync(response).ConfigureAwait(false));
         }
 
         var responseBody = await ReadBodyAsync(response.Content, cancellationToken).ConfigureAwait(false);
         if (responseBody is null)
         {
             return new GameLookupOutcome(
-                [],
+                null,
+                NexusGameLookupMatch.NotFound,
                 Failure(ModSearchSourceStatus.InvalidResponse, TooLargeMessage));
         }
 
-        var parsed = NexusModsGameLookupResponseParser.Parse(responseBody, gameName);
+        var parsed = NexusModsGameLookupResponseParser.Parse(responseBody, normalizedGameName);
         if (!parsed.IsValid)
         {
             return new GameLookupOutcome(
-                [],
+                null,
+                NexusGameLookupMatch.NotFound,
                 Failure(
                     ModSearchSourceStatus.InvalidResponse,
                     parsed.ErrorMessage ?? "Nexus Mods вернул некорректный ответ при определении игры."));
         }
 
-        return new GameLookupOutcome(parsed.Domains, null);
+        return new GameLookupOutcome(parsed.Domain, parsed.Match, null);
     }
 
     private HttpRequestMessage BuildRequest(Uri endpoint, string body)
@@ -205,11 +279,11 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
         {
             apiKey = null;
         }
-        else if (apiKey.Any(character => char.IsControl(character) || char.IsWhiteSpace(character)))
+        else if (apiKey.Any(character => character is < '!' or > '~'))
         {
             throw new ArgumentException(
-                "API-ключ Nexus Mods не должен содержать пробелы или управляющие символы.",
-                nameof(options));
+                "API-ключ Nexus Mods должен состоять только из печатных ASCII-символов без пробелов и управляющих символов.",
+                nameof(options.ApiKey));
         }
 
         var applicationName = ValidateApplicationHeader(
@@ -306,59 +380,68 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
     {
         var now = _timeProvider.GetUtcNow();
 
-        if (TryReadHeader(response, "retry-after", out var retryAfterRaw))
+        if (TryReadHeader(response, "retry-after", out var retryAfterRaw)
+            && TryParseRetryAfter(retryAfterRaw, now, out var retryAfter))
         {
-            if (long.TryParse(
-                    retryAfterRaw,
-                    NumberStyles.Integer,
-                    CultureInfo.InvariantCulture,
-                    out var seconds))
-            {
-                if (seconds <= 0)
-                {
-                    return now;
-                }
-
-                // Ignore absurd values that cannot be represented instead of failing the provider.
-                if (seconds <= (DateTimeOffset.MaxValue - now).TotalSeconds)
-                {
-                    return now.AddSeconds(seconds);
-                }
-            }
-            else if (DateTimeOffset.TryParse(
-                    retryAfterRaw,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                    out var retryAt))
-            {
-                return retryAt;
-            }
+            return retryAfter;
         }
 
-        DateTimeOffset? earliestWindowReset = null;
-        ConsiderWindowReset(response, "x-rl-daily-remaining", "x-rl-daily-reset", now, ref earliestWindowReset);
-        ConsiderWindowReset(response, "x-rl-hourly-remaining", "x-rl-hourly-reset", now, ref earliestWindowReset);
-        if (earliestWindowReset is not null)
-        {
-            return earliestWindowReset.Value;
-        }
-
-        // Official guidance: the hourly quota resets at the start of every hour GMT.
-        var nextHour = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero).AddHours(1);
-        return nextHour;
+        // Official help documents 20,000 requests/24h, then 500/hour, with daily resets at
+        // 00:00 GMT and hourly resets at the start of every hour GMT. It does not document
+        // the X-Rl-* header names or formats, so future reset values are treated only as
+        // optional hints: take the earliest future hint but never wait past the next full
+        // hour UTC. Thus a daily-exhausted hint cannot force a day-long wait when the hourly
+        // window can still be used.
+        var nextHourUtc = new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, 0, 0, TimeSpan.Zero).AddHours(1);
+        var earliestReset = nextHourUtc;
+        ConsiderResetHeader(response, "x-rl-hourly-reset", now, ref earliestReset);
+        ConsiderResetHeader(response, "x-rl-daily-reset", now, ref earliestReset);
+        return earliestReset;
     }
 
-    private static void ConsiderWindowReset(
-        HttpResponseMessage response,
-        string remainingHeader,
-        string resetHeader,
-        DateTimeOffset now,
-        ref DateTimeOffset? earliestReset)
+    private static bool TryParseRetryAfter(string raw, DateTimeOffset now, out DateTimeOffset retryAfter)
     {
-        if (!TryReadHeader(response, remainingHeader, out var remainingRaw)
-            || !long.TryParse(remainingRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var remaining)
-            || remaining != 0
-            || !TryReadHeader(response, resetHeader, out var resetRaw)
+        if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
+        {
+            if (seconds <= 0)
+            {
+                retryAfter = now;
+                return true;
+            }
+
+            // Ignore absurd values that cannot be represented instead of failing the provider.
+            if (seconds <= (DateTimeOffset.MaxValue - now).TotalSeconds)
+            {
+                retryAfter = now.AddSeconds(seconds);
+                return true;
+            }
+
+            retryAfter = default;
+            return false;
+        }
+
+        var parsedDate = DateTimeOffset.TryParse(
+            raw,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+            out var parsedRetryAfter);
+        if (!parsedDate)
+        {
+            retryAfter = default;
+            return false;
+        }
+
+        retryAfter = parsedRetryAfter <= now ? now : parsedRetryAfter;
+        return true;
+    }
+
+    private static void ConsiderResetHeader(
+        HttpResponseMessage response,
+        string headerName,
+        DateTimeOffset now,
+        ref DateTimeOffset earliestReset)
+    {
+        if (!TryReadHeader(response, headerName, out var resetRaw)
             || !DateTimeOffset.TryParse(
                 resetRaw,
                 CultureInfo.InvariantCulture,
@@ -369,7 +452,7 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
             return;
         }
 
-        if (earliestReset is null || resetAt < earliestReset.Value)
+        if (resetAt < earliestReset)
         {
             earliestReset = resetAt;
         }
@@ -392,11 +475,22 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
         return false;
     }
 
-    private static string? BuildSuccessMessage(NexusModsSearchParseResult parsed)
+    private static string? BuildSuccessMessage(int skippedItems)
     {
-        return parsed.SkippedItems > 0
-            ? $"Пропущено некорректных записей Nexus Mods: {parsed.SkippedItems.ToString(CultureInfo.InvariantCulture)}."
+        return skippedItems > 0
+            ? $"Пропущено некорректных записей Nexus Mods: {skippedItems.ToString(CultureInfo.InvariantCulture)}."
             : null;
+    }
+
+    private static ModSearchProviderResult GameNotFoundResult(string gameName)
+    {
+        return UnresolvedGameResult(
+            $"Nexus Mods: игра «{gameName}» не найдена среди игр Nexus Mods; поиск не выполнен.");
+    }
+
+    private static ModSearchProviderResult UnresolvedGameResult(string message)
+    {
+        return new ModSearchProviderResult([], ModSearchSourceStatus.Succeeded, message, null);
     }
 
     private static ModSearchProviderResult Failure(ModSearchSourceStatus status, string message)
@@ -405,6 +499,7 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
     }
 
     private sealed record GameLookupOutcome(
-        IReadOnlyList<string> Domains,
+        string? Domain,
+        NexusGameLookupMatch Match,
         ModSearchProviderResult? Failure);
 }

@@ -785,6 +785,88 @@ public sealed class ModSearchServiceTests
     }
 
     [Fact]
+    public async Task SearchAsync_MatchesSpecificPlaystationAliasesAndRejectsGenericButtonIcons()
+    {
+        var positiveTitles = new (string Id, string Title)[]
+        {
+            ("ps4-icons", "Hades PS4 Icons"),
+            ("ps4-icon", "Hades PS4 Icon"),
+            ("ps4-button-icons", "Hades PS4 Button Icons"),
+            ("ps4-button-icon", "Hades PS4 Button Icon"),
+            ("ps5-icons", "Hades PS5 Icons"),
+            ("ps5-button-icons", "Hades PS5 Button Icons"),
+            ("ps-icons", "Hades PS Icons"),
+            ("ps-button-icons", "Hades PS Button Icons"),
+            ("playstation-icons", "Hades PlayStation Icons"),
+            ("playstation-prompts", "Hades PlayStation Prompts"),
+            ("playstation-prompt", "Hades PlayStation Prompt"),
+            ("playstation-button-prompts", "Hades PlayStation Button Prompts"),
+            ("playstation-button-prompt", "Hades PlayStation Button Prompt"),
+            ("ps-prompts", "Hades PS Prompts"),
+            ("ps-prompt", "Hades PS Prompt"),
+            ("ps4-prompts", "Hades PS4 Prompts"),
+            ("ps5-prompts", "Hades PS5 Prompts")
+        };
+        var negativeTitles = new (string Id, string Title)[]
+        {
+            ("xbox-button-icons", "Hades Xbox Button Icons"),
+            ("xbox-button-icon", "Hades Xbox Button Icon"),
+            ("switch-button-icons", "Hades Nintendo Switch Button Icons"),
+            ("switch-button-icon", "Hades Nintendo Switch Button Icon"),
+            ("generic-button-icons", "Hades Button Icons Pack"),
+            ("xbox-icons", "Hades Xbox Icons"),
+            ("switch-icons", "Hades Switch Icons")
+        };
+        var candidates = positiveTitles
+            .Concat(negativeTitles)
+            .Select(item => Candidate(item.Id, item.Title))
+            .ToArray();
+        var provider = new FakeModSearchProvider("github", "GitHub", (_, _) =>
+            Task.FromResult(new ModSearchProviderResult(candidates)));
+        var service = new ModSearchService(new FakeCompatibilityRepository(), [provider]);
+
+        var response = await service.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(
+            positiveTitles.Select(item => item.Id).OrderBy(id => id, StringComparer.Ordinal),
+            response.Results.Select(result => result.StableId).OrderBy(id => id, StringComparer.Ordinal));
+        Assert.All(response.Results, result =>
+        {
+            Assert.Equal(new[] { "playstation icons" }, result.MatchedTerms);
+            Assert.Equal(60d, result.RelevanceScore);
+            Assert.Equal(CompatibilityTrustStatus.Unverified, result.TrustStatus);
+        });
+    }
+
+    [Fact]
+    public async Task SearchAsync_WithIconsKeywordDoesNotMarkXboxOrSwitchModsAsPlaystationIcons()
+    {
+        var provider = new FakeModSearchProvider("github", "GitHub", (_, _) => Task.FromResult(new ModSearchProviderResult(
+        [
+            Candidate("xbox", "Hades Xbox Button Icons"),
+            Candidate("switch", "Hades Nintendo Switch Button Icons"),
+            Candidate("generic", "Hades Button Icons Pack"),
+            Candidate("ps4", "Hades PS4 Button Icons")
+        ])));
+        var service = new ModSearchService(new FakeCompatibilityRepository(), [provider]);
+
+        var response = await service.SearchAsync(new ModSearchRequest("Hades", null, ["icons"]));
+
+        Assert.Equal(4, response.Results.Count);
+        foreach (var id in new[] { "xbox", "switch", "generic" })
+        {
+            var result = Assert.Single(response.Results, item => item.StableId == id);
+            Assert.Equal(new[] { "icons" }, result.MatchedTerms);
+            Assert.DoesNotContain("playstation icons", result.MatchedTerms, StringComparer.OrdinalIgnoreCase);
+            Assert.Equal(56d, result.RelevanceScore);
+        }
+
+        var ps4 = Assert.Single(response.Results, item => item.StableId == "ps4");
+        Assert.Equal(new[] { "playstation icons", "icons" }, ps4.MatchedTerms);
+        Assert.Equal(66d, ps4.RelevanceScore);
+    }
+
+    [Fact]
     public async Task SearchAsync_NewerRepositoryActivityDoesNotOutrankLocalModDateAtEqualScore()
     {
         var localUpdatedAt = new DateTimeOffset(2026, 1, 1, 9, 0, 0, TimeSpan.Zero);
