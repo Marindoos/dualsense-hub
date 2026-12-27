@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DualSenseHub.Core.Models;
+using DualSenseHub.Core.Validation;
 
 namespace DualSenseHub.Database;
 
@@ -888,10 +889,7 @@ internal sealed class CompatibilityCatalogJsonParser
             return null;
         }
 
-        var value = element.GetString()?.Trim();
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 2048
-            || !Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        if (!CompatibilityUrl.TryValidateHttpUrl(element.GetString(), out var value, out _))
         {
             AddIssue(path, "Ожидается абсолютный http/https URL длиной не более 2048 символов.");
             return null;

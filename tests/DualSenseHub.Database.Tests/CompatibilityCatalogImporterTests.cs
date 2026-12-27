@@ -805,6 +805,136 @@ public sealed class CompatibilityCatalogImporterTests
     }
 
     [Fact]
+    public async Task ImportAsync_AcceptsHttpUrlWithSpaceAndStoresItTrimmed()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = new CompatibilityCatalogImporter(database.Options);
+
+        var result = await importer.ImportAsync("""
+        {
+          "schema_version": 1,
+          "database_version": "1.0.0",
+          "updated_at": "2026-12-24T10:00:00Z",
+          "games": [
+            {
+              "steam_app_id": 100,
+              "name": "Game One",
+              "compatibility": [
+                {
+                  "type": "native_mod",
+                  "support_status": "partially_supported",
+                  "trust_status": "known",
+                  "features": {
+                    "adaptive_triggers": true
+                  },
+                  "sources": [
+                    {
+                      "source": "Mod page",
+                      "url": " https://example.test/My Mod "
+                    }
+                  ],
+                  "mods": [
+                    {
+                      "id": "spaced-url",
+                      "name": "Spaced URL Mod",
+                      "description": "Adds adaptive triggers.",
+                      "category": "native_mod",
+                      "source_url": " https://example.test/My Mod ",
+                      "download_url": "https://example.test/files/My Mod.zip",
+                      "version": "1.0",
+                      "trust_status": "known",
+                      "features": {
+                        "adaptive_triggers": true
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """);
+
+        Assert.True(
+            result.Succeeded,
+            string.Join("; ", result.Issues.Select(issue => $"{issue.Path}: {issue.Message}")));
+        Assert.Empty(result.Issues);
+
+        var repository = new CompatibilityRepository(database.Options);
+        var entry = Assert.Single(await repository.GetEntriesBySteamAppIdAsync(100));
+        Assert.Equal("https://example.test/My Mod", Assert.Single(entry.Sources).Url);
+        var mod = Assert.Single(entry.Mods);
+        Assert.Equal("https://example.test/My Mod", mod.SourceUrl);
+        Assert.Equal("https://example.test/files/My Mod.zip", mod.DownloadUrl);
+    }
+
+    [Theory]
+    [InlineData("https://github.com@evil.example/x")]
+    [InlineData("https://example.test/mods/line\nbreak")]
+    public async Task ImportAsync_RejectsHttpUrlWithUserInfoOrControlCharacter(string badUrl)
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = new CompatibilityCatalogImporter(database.Options);
+        var jsonUrl = badUrl.Replace("\n", "\\n", StringComparison.Ordinal);
+
+        var result = await importer.ImportAsync($$"""
+        {
+          "schema_version": 1,
+          "database_version": "1.0.0",
+          "updated_at": "2026-12-24T10:00:00Z",
+          "games": [
+            {
+              "steam_app_id": 100,
+              "name": "Game One",
+              "compatibility": [
+                {
+                  "type": "native_mod",
+                  "support_status": "partially_supported",
+                  "trust_status": "known",
+                  "features": {
+                    "adaptive_triggers": true
+                  },
+                  "sources": [
+                    {
+                      "source": "Mod page",
+                      "url": "{{jsonUrl}}"
+                    }
+                  ],
+                  "mods": [
+                    {
+                      "id": "bad-url",
+                      "name": "Bad URL Mod",
+                      "description": "Adds adaptive triggers.",
+                      "category": "native_mod",
+                      "source_url": "{{jsonUrl}}",
+                      "download_url": "https://example.test/files/mod.zip",
+                      "version": "1.0",
+                      "trust_status": "known",
+                      "features": {
+                        "adaptive_triggers": true
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(
+            result.Issues,
+            issue => issue.Path == "$.games[0].compatibility[0].sources[0].url");
+        Assert.Contains(
+            result.Issues,
+            issue => issue.Path == "$.games[0].compatibility[0].mods[0].source_url");
+        await AssertCatalogVersionAsync(database, "0", 0, catalogVersionsCount: 0, catalogVersionExpected: false);
+    }
+
+    [Fact]
     public async Task ImportAsync_RejectsSourceWithoutUrlOrIdentifier()
     {
         using var database = new TestDatabase();
