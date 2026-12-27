@@ -13,9 +13,11 @@ internal sealed class StubHttpMessageHandler : HttpMessageHandler
 
     public CapturedRequest? LastRequest { get; private set; }
 
+    public List<CapturedRequest> Requests { get; } = [];
+
     public int CallCount { get; private set; }
 
-    protected override Task<HttpResponseMessage> SendAsync(
+    protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
@@ -24,19 +26,36 @@ internal sealed class StubHttpMessageHandler : HttpMessageHandler
             header => header.Key,
             header => string.Join(", ", header.Value),
             StringComparer.OrdinalIgnoreCase);
-        LastRequest = new CapturedRequest(request.Method, request.RequestUri!, headers);
-        return _responder(request, cancellationToken);
+        var contentHeaders = request.Content is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : request.Content.Headers.ToDictionary(
+                header => header.Key,
+                header => string.Join(", ", header.Value),
+                StringComparer.OrdinalIgnoreCase);
+        var body = request.Content is null
+            ? null
+            : await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        LastRequest = new CapturedRequest(request.Method, request.RequestUri!, headers, contentHeaders, body);
+        Requests.Add(LastRequest);
+        return await _responder(request, cancellationToken).ConfigureAwait(false);
     }
 }
 
 internal sealed record CapturedRequest(
     HttpMethod Method,
     Uri RequestUri,
-    IReadOnlyDictionary<string, string> Headers)
+    IReadOnlyDictionary<string, string> Headers,
+    IReadOnlyDictionary<string, string> ContentHeaders,
+    string? Body)
 {
     public string? GetHeader(string name)
     {
         return Headers.TryGetValue(name, out var value) ? value : null;
+    }
+
+    public string? GetContentHeader(string name)
+    {
+        return ContentHeaders.TryGetValue(name, out var value) ? value : null;
     }
 
     public IReadOnlyDictionary<string, string> ParseQuery()
