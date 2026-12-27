@@ -865,6 +865,92 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void ImportCatalog_SuccessAfterSearchClearsStaleLocalVerifiedResultAndResetsSearchState()
+    {
+        RunOnSta(() =>
+        {
+            var tempFile = CreateTemporaryFile();
+            try
+            {
+                var game = CreateGame(100, "Import Search Game", isInstalled: true);
+                var compatibilityRepository = new FakeCompatibilityRepository(new Dictionary<int, IReadOnlyList<CompatibilityEntry>>
+                {
+                    [100] = [CreateEntry(100, CompatibilityCategory.NativeMod)]
+                });
+                var search = new FakeModSearchService(new ModSearchResponse(
+                    [
+                        new ModSearchResult
+                        {
+                            StableId = "catalog:game-100-mod",
+                            SourceId = ModSearchSourceIds.LocalCatalog,
+                            Title = "Verified Local Mod",
+                            SourceUrl = "https://example.test/local-mod",
+                            TrustStatus = CompatibilityTrustStatus.Verified
+                        }
+                    ],
+                    [
+                        new ModSearchSourceState(
+                            ModSearchSourceIds.LocalCatalog,
+                            "Локальный каталог",
+                            ModSearchSourceStatus.Succeeded,
+                            1)
+                    ]));
+                var importer = new FakeCatalogImporter
+                {
+                    Handler = _ =>
+                    {
+                        compatibilityRepository.SetEntries(100, []);
+                        return Task.FromResult(new CompatibilityImportResult(true, "2.0.0", 0, []));
+                    }
+                };
+                using var logger = new LoggerConfiguration().CreateLogger();
+                var viewModel = CreateViewModel(
+                    new FakeScanner([]),
+                    new FakeGameRepository([game]),
+                    compatibilityRepository,
+                    logger,
+                    importer,
+                    new FakeFilePicker(tempFile),
+                    search);
+                viewModel.SelectedGame = game;
+                viewModel.CompatibilityLoadTask.GetAwaiter().GetResult();
+
+                viewModel.SearchCommand.Execute(null);
+                viewModel.SearchTask.GetAwaiter().GetResult();
+
+                var found = Assert.Single(viewModel.SearchResults);
+                Assert.Equal(CompatibilityTrustStatus.Verified, found.TrustStatus);
+                Assert.Single(viewModel.SearchSources);
+                Assert.False(viewModel.IsSearchEmpty);
+                Assert.Equal(1, search.CallCount);
+
+                viewModel.ImportCatalogCommand.Execute(null);
+                viewModel.ImportTask.GetAwaiter().GetResult();
+
+                Assert.Empty(viewModel.SearchResults);
+                Assert.Empty(viewModel.SearchSources);
+                Assert.False(viewModel.IsSearching);
+                Assert.False(viewModel.SearchHasError);
+                Assert.False(viewModel.IsSearchPartial);
+                Assert.False(viewModel.IsSearchEmpty);
+                Assert.True(viewModel.SearchTask.IsCompleted);
+                Assert.Equal(
+                    "Нажмите «Найти модификации», чтобы искать решения для выбранной игры.",
+                    viewModel.SearchStatus);
+                Assert.Contains("Импорт завершён", viewModel.ImportStatus);
+                Assert.Contains("записей: 0", viewModel.ImportStatus);
+                Assert.Empty(viewModel.CompatibilityEntries);
+                Assert.True(viewModel.IsCompatibilityEmpty);
+                Assert.Equal(1, search.CallCount);
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        });
+    }
+
+    [Fact]
     public void ImportCatalog_ValidationFailureShowsClearResultAndKeepsCurrentPanel()
     {
         RunOnSta(() =>
@@ -1169,7 +1255,9 @@ public sealed class MainWindowViewModelTests
         ICompatibilityRepository compatibilityRepository,
         ILogger logger,
         ICompatibilityCatalogImporter? importer = null,
-        ICompatibilityFilePicker? filePicker = null)
+        ICompatibilityFilePicker? filePicker = null,
+        IModSearchService? modSearchService = null,
+        IExternalLinkLauncher? linkLauncher = null)
     {
         return new MainWindowViewModel(
             scanner,
@@ -1177,6 +1265,8 @@ public sealed class MainWindowViewModelTests
             compatibilityRepository,
             importer ?? new FakeCatalogImporter(),
             filePicker ?? new FakeFilePicker(null),
+            modSearchService ?? new UnusedModSearchService(),
+            linkLauncher ?? new UnusedExternalLinkLauncher(),
             logger);
     }
 
@@ -1574,6 +1664,37 @@ public sealed class MainWindowViewModelTests
             CancellationToken cancellationToken = default)
         {
             throw new NotSupportedException();
+        }
+    }
+
+    private sealed class FakeModSearchService(ModSearchResponse response) : IModSearchService
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ModSearchResponse> SearchAsync(
+            ModSearchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            CallCount++;
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class UnusedModSearchService : IModSearchService
+    {
+        public Task<ModSearchResponse> SearchAsync(
+            ModSearchRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            throw new InvalidOperationException("Mod search is not expected in this test.");
+        }
+    }
+
+    private sealed class UnusedExternalLinkLauncher : IExternalLinkLauncher
+    {
+        public bool TryOpen(string url)
+        {
+            throw new InvalidOperationException("Opening links is not expected in this test.");
         }
     }
 

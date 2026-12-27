@@ -35,7 +35,7 @@
         </DataTemplate>
     </Window.Resources>
 
-    <Grid Margin="28">
+    <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -44,7 +44,7 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Margin="0,0,0,22">
+        <DockPanel Grid.Row="0" Margin="0,0,0,16">
             <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="24,4,0,0">
                 <Button Content="Импорт JSON…" Command="{Binding ImportCatalogCommand}"
                         MinWidth="145" Height="42" Margin="0,0,10,0"
@@ -57,11 +57,11 @@
             </StackPanel>
             <StackPanel>
                 <TextBlock Text="DualSense Hub" FontSize="28" FontWeight="Bold" />
-                <TextBlock Text="Каталог игр Steam и локальная база совместимости" Foreground="#9AA6BD" Margin="0,4,0,0" />
+                <TextBlock Text="Каталог игр Steam, локальная база совместимости и поиск модификаций" Foreground="#9AA6BD" Margin="0,4,0,0" />
             </StackPanel>
         </DockPanel>
 
-        <Border Grid.Row="1" Background="#141B2D" CornerRadius="10" Padding="18" Margin="0,0,0,18">
+        <Border Grid.Row="1" Background="#141B2D" CornerRadius="10" Padding="16,14" Margin="0,0,0,12">
             <StackPanel>
                 <StackPanel Orientation="Horizontal">
                     <TextBlock Text="Найдено игр" Foreground="#AAB5C8" VerticalAlignment="Center" />
@@ -72,14 +72,14 @@
             </StackPanel>
         </Border>
 
-        <DockPanel Grid.Row="2" Margin="0,0,0,12">
+        <DockPanel Grid.Row="2" Margin="0,0,0,8">
             <TextBlock Text="Мои игры" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center" />
             <TextBox Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" DockPanel.Dock="Right"
                      Width="250" Height="34" Padding="10,6" Background="#141B2D" Foreground="#E8ECF4"
                      BorderBrush="#303A50" BorderThickness="1" ToolTip="Поиск по названию или Steam AppID" />
         </DockPanel>
 
-        <Grid Grid.Row="3" Margin="0,0,0,14">
+        <Grid Grid.Row="3" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1.05*" MinWidth="350" />
                 <ColumnDefinition Width="16" />
@@ -99,149 +99,440 @@
                 </DataGrid.Columns>
             </DataGrid>
 
-            <Border Grid.Column="2" Background="#141B2D" CornerRadius="10" Padding="18">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                        <TextBlock Text="Совместимость" FontSize="19" FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding SelectedGameTitle}"
-                                   Foreground="#D7DDEA" Margin="0,4,0,0" TextWrapping="Wrap" />
-                        <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
-                            <TextBlock Text="Steam AppID: " Foreground="#9AA6BD" />
-                            <TextBlock Text="{Binding SelectedGameAppIdText}" Foreground="#9AA6BD" />
-                        </StackPanel>
-                    </StackPanel>
-
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding CompatibilityMessage}" TextWrapping="Wrap" Margin="0,0,0,12">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Foreground" Value="#AAB5C8" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsCompatibilityLoading}" Value="True">
-                                        <Setter Property="Foreground" Value="#B9AEFF" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding IsCompatibilityEmpty}" Value="True">
-                                        <Setter Property="Foreground" Value="#E6C27A" />
-                                    </DataTrigger>
-                                    <DataTrigger Binding="{Binding CompatibilityHasError}" Value="True">
-                                        <Setter Property="Foreground" Value="#FF9B9B" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <ItemsControl ItemsSource="{Binding CompatibilityEntries}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Background="#182136" CornerRadius="8" Padding="14" Margin="0,0,0,12"
-                                            BorderBrush="#28334A" BorderThickness="1">
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding SolutionKindLabel}" FontWeight="SemiBold"
-                                                       FontSize="16" Foreground="#CFC8FF" />
-
-                                            <WrapPanel Margin="0,8,0,0">
-                                                <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
-                                                    <TextBlock Text="{Binding CategoryLine}" Foreground="#DCE3F0" FontSize="12" />
-                                                </Border>
-                                                <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
-                                                    <TextBlock Text="{Binding SupportStatusLine}" Foreground="#DCE3F0" FontSize="12" />
-                                                </Border>
-                                                <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
-                                                    <TextBlock Text="{Binding TrustStatusLine}" Foreground="#DCE3F0" FontSize="12" />
-                                                </Border>
-                                            </WrapPanel>
-
-                                            <TextBlock Text="Ограничения" Foreground="#8C98AE" FontSize="11"
-                                                       FontWeight="SemiBold" Margin="0,8,0,3" />
-                                            <TextBlock Text="{Binding LimitationsText}" TextWrapping="Wrap"
-                                                       Foreground="#D7DDEA" />
-
-                                            <TextBlock Text="Функции DualSense" Foreground="#8C98AE" FontSize="11"
-                                                       FontWeight="SemiBold" Margin="0,12,0,3" />
-                                            <ItemsControl ItemsSource="{Binding Features}"
-                                                          ItemTemplate="{StaticResource FeatureRowTemplate}" />
-
-                                            <TextBlock Text="Подтверждающие источники" Foreground="#8C98AE" FontSize="11"
-                                                       FontWeight="SemiBold" Margin="0,12,0,3" />
-                                            <ItemsControl ItemsSource="{Binding Sources}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <StackPanel Margin="0,0,0,6">
-                                                            <TextBlock Text="{Binding Source}" FontWeight="SemiBold"
-                                                                       Foreground="#D7DDEA" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{Binding Reference}" Foreground="#AAB5C8"
-                                                                       TextWrapping="Wrap" />
-                                                            <TextBlock Text="{Binding RetrievedAtText}" Foreground="#7F8AA0"
-                                                                       FontSize="11" TextWrapping="Wrap" />
-                                                        </StackPanel>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <TextBlock Text="Источники не указаны." Foreground="#8C98AE" FontStyle="Italic">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Visibility" Value="Collapsed" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding HasNoSources}" Value="True">
-                                                                <Setter Property="Visibility" Value="Visible" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-
-                                            <TextBlock Text="Связанные модификации" Foreground="#8C98AE" FontSize="11"
-                                                       FontWeight="SemiBold" Margin="0,12,0,3" />
-                                            <ItemsControl ItemsSource="{Binding Mods}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Border Background="#11182A" CornerRadius="6" Padding="10"
-                                                                Margin="0,0,0,6" BorderBrush="#253048" BorderThickness="1">
-                                                            <StackPanel>
-                                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
-                                                                           Foreground="#E8ECF4" TextWrapping="Wrap" />
-                                                                <TextBlock Text="{Binding VersionLine}" Foreground="#AAB5C8"
-                                                                           TextWrapping="Wrap" Margin="0,3,0,0" />
-                                                                <TextBlock Text="{Binding SourceUrlLine}" Foreground="#AAB5C8"
-                                                                           TextWrapping="Wrap" />
-                                                                <TextBlock Text="{Binding SupportedGameVersionsLine}"
-                                                                           Foreground="#AAB5C8" TextWrapping="Wrap" />
-                                                                <TextBlock Text="{Binding LimitationsLine}" Foreground="#AAB5C8"
-                                                                           TextWrapping="Wrap" />
-                                                                <TextBlock Text="{Binding KnownConflictsLine}" Foreground="#AAB5C8"
-                                                                           TextWrapping="Wrap" />
-                                                                <TextBlock Text="Функции модификации" Foreground="#8C98AE" FontSize="11"
-                                                                           FontWeight="SemiBold" Margin="0,8,0,2" />
-                                                                <ItemsControl ItemsSource="{Binding Features}"
-                                                                              ItemTemplate="{StaticResource FeatureRowTemplate}" />
-                                                                <TextBlock Text="{Binding TrustStatusLine}" Foreground="#8C98AE"
-                                                                           FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" />
-                                                            </StackPanel>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                            <TextBlock Text="Связанных модификаций нет." Foreground="#8C98AE" FontStyle="Italic">
-                                                <TextBlock.Style>
-                                                    <Style TargetType="TextBlock">
-                                                        <Setter Property="Visibility" Value="Collapsed" />
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding HasNoMods}" Value="True">
-                                                                <Setter Property="Visibility" Value="Visible" />
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </TextBlock.Style>
-                                            </TextBlock>
-                                        </StackPanel>
+            <TabControl Grid.Column="2" Background="Transparent" BorderThickness="0" Padding="0">
+                <TabControl.Resources>
+                    <Style TargetType="{x:Type TabItem}">
+                        <Setter Property="Foreground" Value="#AAB5C8" />
+                        <Setter Property="Background" Value="#182136" />
+                        <Setter Property="Padding" Value="14,8" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="{x:Type TabItem}">
+                                    <Border x:Name="TabBorder"
+                                            Background="{TemplateBinding Background}"
+                                            BorderBrush="#303A50" BorderThickness="1,1,1,0"
+                                            CornerRadius="8,8,0,0" Padding="{TemplateBinding Padding}"
+                                            Margin="0,0,6,0">
+                                        <TextBlock Text="{TemplateBinding Header}"
+                                                   Foreground="{TemplateBinding Foreground}"
+                                                   FontWeight="SemiBold" />
                                     </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
-                </DockPanel>
-            </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter TargetName="TabBorder" Property="Background" Value="#232D44" />
+                                            <Setter Property="Foreground" Value="#E8ECF4" />
+                                        </Trigger>
+                                        <Trigger Property="IsEnabled" Value="False">
+                                            <Setter Property="Opacity" Value="0.5" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </TabControl.Resources>
+
+                <TabItem Header="Совместимость">
+                    <Border Background="#141B2D" CornerRadius="0,10,10,10" Padding="18">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                                <TextBlock Text="Совместимость" FontSize="19" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding SelectedGameTitle}"
+                                           Foreground="#D7DDEA" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                    <TextBlock Text="Steam AppID: " Foreground="#9AA6BD" />
+                                    <TextBlock Text="{Binding SelectedGameAppIdText}" Foreground="#9AA6BD" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <TextBlock DockPanel.Dock="Top" Text="{Binding CompatibilityMessage}" TextWrapping="Wrap" Margin="0,0,0,12">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#AAB5C8" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsCompatibilityLoading}" Value="True">
+                                                <Setter Property="Foreground" Value="#B9AEFF" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsCompatibilityEmpty}" Value="True">
+                                                <Setter Property="Foreground" Value="#E6C27A" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding CompatibilityHasError}" Value="True">
+                                                <Setter Property="Foreground" Value="#FF9B9B" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ItemsControl ItemsSource="{Binding CompatibilityEntries}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#182136" CornerRadius="8" Padding="14" Margin="0,0,0,12"
+                                                    BorderBrush="#28334A" BorderThickness="1">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding SolutionKindLabel}" FontWeight="SemiBold"
+                                                               FontSize="16" Foreground="#CFC8FF" />
+
+                                                    <WrapPanel Margin="0,8,0,0">
+                                                        <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
+                                                            <TextBlock Text="{Binding CategoryLine}" Foreground="#DCE3F0" FontSize="12" />
+                                                        </Border>
+                                                        <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
+                                                            <TextBlock Text="{Binding SupportStatusLine}" Foreground="#DCE3F0" FontSize="12" />
+                                                        </Border>
+                                                        <Border Background="#232D44" CornerRadius="4" Padding="8,4" Margin="0,0,6,6">
+                                                            <TextBlock Text="{Binding TrustStatusLine}" Foreground="#DCE3F0" FontSize="12" />
+                                                        </Border>
+                                                    </WrapPanel>
+
+                                                    <TextBlock Text="Ограничения" Foreground="#8C98AE" FontSize="11"
+                                                               FontWeight="SemiBold" Margin="0,8,0,3" />
+                                                    <TextBlock Text="{Binding LimitationsText}" TextWrapping="Wrap"
+                                                               Foreground="#D7DDEA" />
+
+                                                    <TextBlock Text="Функции DualSense" Foreground="#8C98AE" FontSize="11"
+                                                               FontWeight="SemiBold" Margin="0,12,0,3" />
+                                                    <ItemsControl ItemsSource="{Binding Features}"
+                                                                  ItemTemplate="{StaticResource FeatureRowTemplate}" />
+
+                                                    <TextBlock Text="Подтверждающие источники" Foreground="#8C98AE" FontSize="11"
+                                                               FontWeight="SemiBold" Margin="0,12,0,3" />
+                                                    <ItemsControl ItemsSource="{Binding Sources}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <StackPanel Margin="0,0,0,6">
+                                                                    <TextBlock Text="{Binding Source}" FontWeight="SemiBold"
+                                                                               Foreground="#D7DDEA" TextWrapping="Wrap" />
+                                                                    <TextBlock Text="{Binding Reference}" Foreground="#AAB5C8"
+                                                                               TextWrapping="Wrap" />
+                                                                    <TextBlock Text="{Binding RetrievedAtText}" Foreground="#7F8AA0"
+                                                                               FontSize="11" TextWrapping="Wrap" />
+                                                                </StackPanel>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <TextBlock Text="Источники не указаны." Foreground="#8C98AE" FontStyle="Italic">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasNoSources}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+
+                                                    <TextBlock Text="Связанные модификации" Foreground="#8C98AE" FontSize="11"
+                                                               FontWeight="SemiBold" Margin="0,12,0,3" />
+                                                    <ItemsControl ItemsSource="{Binding Mods}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border Background="#11182A" CornerRadius="6" Padding="10"
+                                                                        Margin="0,0,0,6" BorderBrush="#253048" BorderThickness="1">
+                                                                    <StackPanel>
+                                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                                                                   Foreground="#E8ECF4" TextWrapping="Wrap" />
+                                                                        <TextBlock Text="{Binding VersionLine}" Foreground="#AAB5C8"
+                                                                                   TextWrapping="Wrap" Margin="0,3,0,0" />
+                                                                        <TextBlock Text="{Binding SourceUrlLine}" Foreground="#AAB5C8"
+                                                                                   TextWrapping="Wrap" />
+                                                                        <TextBlock Text="{Binding SupportedGameVersionsLine}"
+                                                                                   Foreground="#AAB5C8" TextWrapping="Wrap" />
+                                                                        <TextBlock Text="{Binding LimitationsLine}" Foreground="#AAB5C8"
+                                                                                   TextWrapping="Wrap" />
+                                                                        <TextBlock Text="{Binding KnownConflictsLine}" Foreground="#AAB5C8"
+                                                                                   TextWrapping="Wrap" />
+                                                                        <TextBlock Text="Функции модификации" Foreground="#8C98AE" FontSize="11"
+                                                                                   FontWeight="SemiBold" Margin="0,8,0,2" />
+                                                                        <ItemsControl ItemsSource="{Binding Features}"
+                                                                                      ItemTemplate="{StaticResource FeatureRowTemplate}" />
+                                                                        <TextBlock Text="{Binding TrustStatusLine}" Foreground="#8C98AE"
+                                                                                   FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                                                    </StackPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                    <TextBlock Text="Связанных модификаций нет." Foreground="#8C98AE" FontStyle="Italic">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasNoMods}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </TabItem>
+
+                <TabItem Header="Поиск модификаций">
+                    <Border Background="#141B2D" CornerRadius="0,10,10,10" Padding="18">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <StackPanel Margin="0,0,0,10">
+                                    <TextBlock Text="Поиск модификаций" FontSize="19" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding SelectedGameTitle}"
+                                               Foreground="#D7DDEA" Margin="0,4,0,0" TextWrapping="Wrap" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                                        <TextBlock Text="Steam AppID: " Foreground="#9AA6BD" />
+                                        <TextBlock Text="{Binding SelectedGameAppIdText}" Foreground="#9AA6BD" />
+                                    </StackPanel>
+                                    <TextBlock Text="Поиск выполняется по Steam AppID и названию выбранной игры в локальном каталоге, GitHub и Nexus Mods. Наличие результата не доказывает совместимость."
+                                               Foreground="#9AA6BD" TextWrapping="Wrap" Margin="0,8,0,0" FontSize="12" />
+
+                                    <Grid Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox Grid.Column="0" Text="{Binding SearchKeywordsText, UpdateSourceTrigger=PropertyChanged}"
+                                                 MinWidth="120" Height="36" Padding="10,7" Margin="0,0,10,8"
+                                                 Background="#182136" Foreground="#E8ECF4"
+                                                 BorderBrush="#303A50" BorderThickness="1"
+                                                 ToolTip="Необязательные ключевые слова через запятую (до 8)" />
+                                        <Button Grid.Column="1" Content="Найти модификации" Command="{Binding SearchCommand}"
+                                                MinWidth="170" Height="36" Margin="0,0,0,8"
+                                                Background="#6D5DFB" Foreground="White" BorderThickness="0" Padding="14,6" />
+                                    </Grid>
+                                    <TextBlock Text="Ключевые слова необязательны: до 8 слов или фраз через запятую или точку с запятой."
+                                               Foreground="#7F8AA0" FontSize="11" TextWrapping="Wrap" />
+
+                                    <TextBlock Text="{Binding SearchStatus}" TextWrapping="Wrap" Margin="0,10,0,0">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="#AAB5C8" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsSearching}" Value="True">
+                                                        <Setter Property="Foreground" Value="#B9AEFF" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsSearchPartial}" Value="True">
+                                                        <Setter Property="Foreground" Value="#E6C27A" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsSearchEmpty}" Value="True">
+                                                        <Setter Property="Foreground" Value="#E6C27A" />
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding SearchHasError}" Value="True">
+                                                        <Setter Property="Foreground" Value="#FF9B9B" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="Идёт поиск по источникам…" Foreground="#B9AEFF" FontSize="12" Margin="0,4,0,0">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsSearching}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    </StackPanel>
+
+                                <TextBlock Text="Состояние источников" Foreground="#8C98AE" FontSize="11"
+                                           FontWeight="SemiBold" Margin="0,6,0,6" />
+                                <ItemsControl ItemsSource="{Binding SearchSources}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#182136" CornerRadius="8" Padding="12" Margin="0,0,0,8"
+                                                    BorderBrush="#28334A" BorderThickness="1">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontWeight="SemiBold"
+                                                                   Foreground="#D7DDEA" TextWrapping="Wrap" />
+                                                        <TextBlock Grid.Column="1" Text="{Binding StatusLabel}"
+                                                                   FontWeight="SemiBold" Margin="12,0,0,0"
+                                                                   HorizontalAlignment="Right" VerticalAlignment="Top">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="#8FD3A8" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsPartialSuccess}" Value="True">
+                                                                            <Setter Property="Foreground" Value="#E6C27A" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding HasError}" Value="True">
+                                                                            <Setter Property="Foreground" Value="#FF9B9B" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding ResultCountText}" Foreground="#9AA6BD"
+                                                               FontSize="12" Margin="0,3,0,0" />
+                                                    <TextBlock Text="{Binding MessageText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0" />
+                                                    <TextBlock Text="{Binding RetryAfterText}" Foreground="#E6C27A"
+                                                               TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasRetryAfter}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <TextBlock Text="Найденные модификации" Foreground="#8C98AE" FontSize="11"
+                                           FontWeight="SemiBold" Margin="0,10,0,6" />
+                                <TextBlock Text="Подходящих модификаций не найдено. Наличие результата не подтверждает совместимость."
+                                           Foreground="#E6C27A" FontStyle="Italic" TextWrapping="Wrap" Margin="0,0,0,8">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsSearchEmpty}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <ItemsControl ItemsSource="{Binding SearchResults}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#182136" CornerRadius="8" Padding="14" Margin="0,0,0,12"
+                                                    BorderBrush="#28334A" BorderThickness="1">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold"
+                                                               FontSize="16" Foreground="#CFC8FF" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding SourceText}" Foreground="#9AA6BD"
+                                                               Margin="0,3,0,0" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding TrustStatusLine}" FontWeight="SemiBold"
+                                                               Margin="0,6,0,0" TextWrapping="Wrap">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="#8FD3A8" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsUnverified}" Value="True">
+                                                                        <Setter Property="Foreground" Value="#E6C27A" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding TrustNote}" Foreground="#E6C27A"
+                                                               FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0" />
+
+                                                    <TextBlock Text="{Binding DescriptionText}" Foreground="#D7DDEA"
+                                                               TextWrapping="Wrap" Margin="0,8,0,0" />
+
+                                                    <TextBlock Text="{Binding VersionText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" Margin="0,8,0,0" />
+                                                    <TextBlock Text="{Binding AuthorText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding UpdatedAtText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RepositoryActivityText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasRepositoryActivity}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding CategoryText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding MatchedTermsText}" Foreground="#8C98AE"
+                                                               FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasMatchedTerms}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+
+                                                    <TextBlock Text="Функции модификации" Foreground="#8C98AE" FontSize="11"
+                                                               FontWeight="SemiBold" Margin="0,10,0,3" />
+                                                    <ItemsControl ItemsSource="{Binding Features}"
+                                                                  ItemTemplate="{StaticResource FeatureRowTemplate}">
+                                                        <ItemsControl.Style>
+                                                            <Style TargetType="ItemsControl">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasFeatures}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </ItemsControl.Style>
+                                                    </ItemsControl>
+                                                    <TextBlock Text="{Binding FeaturesText}" Foreground="#AAB5C8"
+                                                               FontSize="12" TextWrapping="Wrap">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasNoFeatures}" Value="True">
+                                                                        <Setter Property="Visibility" Value="Visible" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding LimitationsText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" Margin="0,8,0,0" />
+                                                    <TextBlock Text="{Binding KnownConflictsText}" Foreground="#AAB5C8"
+                                                               TextWrapping="Wrap" Margin="0,4,0,0" />
+
+                                                    <TextBlock Text="Оригинальная ссылка" Foreground="#8C98AE" FontSize="11"
+                                                               FontWeight="SemiBold" Margin="0,10,0,2" />
+                                                    <TextBlock Text="{Binding SourceUrl}" Foreground="#B9AEFF"
+                                                               TextWrapping="Wrap" />
+                                                    <Button Content="Открыть оригинальную страницу"
+                                                            Command="{Binding OpenSourcePageCommand}"
+                                                            HorizontalAlignment="Left" Margin="0,10,0,0"
+                                                            Padding="12,6" Background="#232D44" Foreground="#E8ECF4"
+                                                            BorderBrush="#3A4663" BorderThickness="1"
+                                                            ToolTip="Открыть оригинальную страницу модификации в браузере (без скачивания и установки)" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </TabItem>
+            </TabControl>
         </Grid>
 
         <TextBlock Grid.Row="4" Text="{Binding Status}" Foreground="#AAB5C8" TextWrapping="Wrap" />

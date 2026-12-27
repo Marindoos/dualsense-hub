@@ -1,15 +1,14 @@
 using System.IO;
 using System.Windows;
-using DualSenseHub.App.Services;
-using DualSenseHub.App.ViewModels;
 using DualSenseHub.Database;
-using DualSenseHub.GameScanner;
 using Serilog;
 
 namespace DualSenseHub.App;
 
 public partial class App : Application
 {
+    private AppServices? _services;
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -28,21 +27,17 @@ public partial class App : Application
             var options = DatabaseOptions.Create(databasePath);
             await DatabaseInitializer.InitializeAsync(options);
 
-            var viewModel = new MainWindowViewModel(
-                new SteamGameScanner(new SteamInstallLocator()),
-                new GameRepository(options),
-                new CompatibilityRepository(options),
-                new CompatibilityCatalogImporter(options),
-                new CompatibilityFilePicker(),
-                Log.Logger);
-            await viewModel.LoadAsync();
+            _services = AppComposition.Compose(options, Log.Logger);
+            await _services.ViewModel.LoadAsync();
 
-            MainWindow = new MainWindow { DataContext = viewModel };
+            MainWindow = new MainWindow { DataContext = _services.ViewModel };
             MainWindow.Show();
             Log.Information("DualSense Hub started");
         }
         catch (Exception exception)
         {
+            _services?.Dispose();
+            _services = null;
             Log.Fatal(exception, "Application startup failed");
             MessageBox.Show(
                 "Не удалось запустить DualSense Hub. Подробности записаны в журнал.",
@@ -55,6 +50,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _services?.Dispose();
+        _services = null;
         Log.Information("DualSense Hub stopped");
         Log.CloseAndFlush();
         base.OnExit(e);

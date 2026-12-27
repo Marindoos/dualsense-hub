@@ -73,7 +73,7 @@ public sealed class ModSearchService : IModSearchService
         var droppedBySource = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var outcome in outcomes)
         {
-            if (outcome.Status != ModSearchSourceStatus.Succeeded)
+            if (outcome.Status is not (ModSearchSourceStatus.Succeeded or ModSearchSourceStatus.PartialSuccess))
             {
                 continue;
             }
@@ -140,6 +140,9 @@ public sealed class ModSearchService : IModSearchService
                 UpdatedAt = envelope.Candidate.UpdatedAt,
                 RepositoryActivityAt = envelope.Candidate.RepositoryActivityAt,
                 Category = envelope.Candidate.Category,
+                Features = envelope.Candidate.Features,
+                Limitations = envelope.Candidate.Limitations,
+                KnownConflicts = envelope.Candidate.KnownConflicts,
                 MatchedTerms = entry.MatchedTerms.ToArray(),
                 RelevanceScore = envelope.Score,
                 TrustStatus = envelope.TrustStatus
@@ -149,7 +152,7 @@ public sealed class ModSearchService : IModSearchService
         var sourceStates = new List<ModSearchSourceState>(outcomes.Length);
         foreach (var outcome in outcomes)
         {
-            if (outcome.Status != ModSearchSourceStatus.Succeeded)
+            if (outcome.Status is not (ModSearchSourceStatus.Succeeded or ModSearchSourceStatus.PartialSuccess))
             {
                 sourceStates.Add(new ModSearchSourceState(
                     outcome.SourceId,
@@ -164,12 +167,19 @@ public sealed class ModSearchService : IModSearchService
             }
 
             resultCounts.TryGetValue(outcome.SourceId, out var count);
+            var message = BuildSuccessMessage(outcome.Message, droppedBySource.GetValueOrDefault(outcome.SourceId));
+            if (outcome.Status == ModSearchSourceStatus.PartialSuccess && message is null)
+            {
+                message = "Источник поиска вернул частичные результаты.";
+            }
+
             sourceStates.Add(new ModSearchSourceState(
                 outcome.SourceId,
                 outcome.DisplayName,
-                ModSearchSourceStatus.Succeeded,
+                outcome.Status,
                 count,
-                BuildSuccessMessage(outcome.Message, droppedBySource.GetValueOrDefault(outcome.SourceId))));
+                message,
+                outcome.Status == ModSearchSourceStatus.PartialSuccess ? outcome.RetryAfterAt : null));
         }
 
         return new ModSearchResponse(results, sourceStates);
@@ -233,6 +243,14 @@ public sealed class ModSearchService : IModSearchService
                             Version = mod.Version,
                             UpdatedAt = mod.UpdatedAt,
                             Category = mod.Category,
+                            Features = mod.Features is null
+                                ? []
+                                : mod.Features
+                                    .Where(feature => feature is not null)
+                                    .Select(feature => new ModSearchFeature(feature.Feature, feature.Value))
+                                    .ToArray(),
+                            Limitations = mod.Limitations,
+                            KnownConflicts = mod.KnownConflicts,
                             Tags = []
                         },
                         trustStatus));
@@ -312,7 +330,7 @@ public sealed class ModSearchService : IModSearchService
                 "Источник поиска вернул неизвестное состояние.");
         }
 
-        if (result.Status != ModSearchSourceStatus.Succeeded)
+        if (result.Status is not (ModSearchSourceStatus.Succeeded or ModSearchSourceStatus.PartialSuccess))
         {
             return new SourceOutcome(
                 registration.SourceId,
@@ -335,7 +353,7 @@ public sealed class ModSearchService : IModSearchService
         return new SourceOutcome(
             registration.SourceId,
             registration.DisplayName,
-            ModSearchSourceStatus.Succeeded,
+            result.Status,
             WrapProviderCandidates(result.Candidates),
             result.Message,
             result.RetryAfterAt,
@@ -425,6 +443,25 @@ public sealed class ModSearchService : IModSearchService
         var description = NormalizeOptionalText(candidate.Description, 4000, allowLineBreaks: true);
         var author = NormalizeOptionalText(candidate.Author, 256);
         var version = NormalizeOptionalText(candidate.Version, 128);
+        var features = new List<ModSearchFeature>();
+        if (candidate.Features is not null)
+        {
+            var seenFeatures = new HashSet<DualSenseFeature>();
+            foreach (var feature in candidate.Features)
+            {
+                if (feature is null
+                    || !Enum.IsDefined(feature.Feature)
+                    || !seenFeatures.Add(feature.Feature))
+                {
+                    continue;
+                }
+
+                features.Add(new ModSearchFeature(feature.Feature, feature.Value));
+            }
+        }
+
+        var limitations = NormalizeOptionalUnboundedText(candidate.Limitations);
+        var knownConflicts = NormalizeOptionalUnboundedText(candidate.KnownConflicts);
         var tags = new List<string>();
         if (candidate.Tags is not null)
         {
@@ -456,6 +493,9 @@ public sealed class ModSearchService : IModSearchService
             UpdatedAt = candidate.UpdatedAt,
             RepositoryActivityAt = candidate.RepositoryActivityAt,
             Category = candidate.Category,
+            Features = features,
+            Limitations = limitations,
+            KnownConflicts = knownConflicts,
             Tags = tags
         };
         return true;
@@ -484,6 +524,17 @@ public sealed class ModSearchService : IModSearchService
         }
 
         return trimmed.Length > maxLength ? trimmed[..maxLength] : trimmed;
+    }
+
+    private static string? NormalizeOptionalUnboundedText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var trimmed = value.Trim();
+        return ContainsDisallowedControl(trimmed, allowLineBreaks: true) ? null : trimmed;
     }
 
     private static bool ContainsDisallowedControl(string value, bool allowLineBreaks)
@@ -825,6 +876,7 @@ public sealed class ModSearchService : IModSearchService
             ModSearchSourceStatus.TimedOut => "Источник поиска не ответил вовремя.",
             ModSearchSourceStatus.InvalidResponse => "Источник поиска вернул некорректные данные.",
             ModSearchSourceStatus.Failed => "Источник поиска завершился с ошибкой.",
+            ModSearchSourceStatus.PartialSuccess => "Источник поиска вернул частичные результаты.",
             _ => "Источник поиска недоступен."
         };
     }

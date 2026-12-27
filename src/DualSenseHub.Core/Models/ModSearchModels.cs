@@ -11,6 +11,9 @@ public static class ModSearchSourceIds
 
 /// <summary>
 /// Final state of a search source for one query. Empty successful responses are <see cref="Succeeded"/>.
+/// <see cref="PartialSuccess"/> means the source completed enough work to return usable candidates,
+/// but at least one internal operation failed; <see cref="ModSearchSourceState.Message"/> carries a
+/// user-safe warning and <see cref="ModSearchSourceState.RetryAfterAt"/> can still be present.
 /// </summary>
 public enum ModSearchSourceStatus
 {
@@ -18,7 +21,8 @@ public enum ModSearchSourceStatus
     RateLimited,
     TimedOut,
     InvalidResponse,
-    Failed
+    Failed,
+    PartialSuccess
 }
 
 /// <summary>
@@ -146,11 +150,20 @@ public sealed record ModSearchRequest
 }
 
 /// <summary>
+/// One reported DualSense feature state for a mod candidate or result.
+/// <see cref="Value"/> is <c>true</c> when supported, <c>false</c> when explicitly unsupported,
+/// and <c>null</c> when unknown. An absent feature entry is unknown, never <c>false</c>.
+/// </summary>
+public sealed record ModSearchFeature(DualSenseFeature Feature, bool? Value);
+
+/// <summary>
 /// Normalized provider candidate before relevance scoring. Providers must preserve the original page URL.
 /// A missing category/version/author/date means unknown, not "not supported".
 /// <see cref="UpdatedAt"/> is a mod date when the source actually provides one;
 /// <see cref="RepositoryActivityAt"/> is repository-level activity (for example GitHub <c>pushed_at</c> or
 /// <c>updated_at</c>) and must not be presented as the mod release date.
+/// <see cref="Features"/>, <see cref="Limitations"/> and <see cref="KnownConflicts"/> are catalog metadata:
+/// empty/null means the source did not provide the information, not absence of support or conflicts.
 /// <see cref="Tags"/> are searchable provider metadata only and never proof of compatibility.
 /// </summary>
 public sealed record ModSearchCandidate
@@ -165,11 +178,16 @@ public sealed record ModSearchCandidate
     public DateTimeOffset? UpdatedAt { get; init; }
     public DateTimeOffset? RepositoryActivityAt { get; init; }
     public CompatibilityCategory? Category { get; init; }
+    public IReadOnlyList<ModSearchFeature> Features { get; init; } = [];
+    public string? Limitations { get; init; }
+    public string? KnownConflicts { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
 }
 
 /// <summary>
-/// Result returned by one provider. Non-success statuses carry a user-safe message and no trusted candidates.
+/// Result returned by one provider. <see cref="ModSearchSourceStatus.PartialSuccess"/> carries usable
+/// candidates plus a user-safe warning about the failed internal operation; other non-success statuses
+/// carry a user-safe message and no usable candidates.
 /// </summary>
 public sealed record ModSearchProviderResult(
     IReadOnlyList<ModSearchCandidate> Candidates,
@@ -194,6 +212,8 @@ public sealed record ModSearchSourceState(
 /// Local catalog entries keep their catalog <see cref="TrustStatus"/>; external provider findings are always
 /// <see cref="CompatibilityTrustStatus.Unverified"/>. Relevance scoring, provider metadata and keyword matches
 /// never promote trust automatically.
+/// <see cref="Features"/>, <see cref="Limitations"/> and <see cref="KnownConflicts"/> are populated from the
+/// local catalog when available; external providers leave them empty/null when they do not provide them.
 /// </summary>
 public sealed record ModSearchResult
 {
@@ -214,6 +234,9 @@ public sealed record ModSearchResult
     public DateTimeOffset? RepositoryActivityAt { get; init; }
 
     public CompatibilityCategory? Category { get; init; }
+    public IReadOnlyList<ModSearchFeature> Features { get; init; } = [];
+    public string? Limitations { get; init; }
+    public string? KnownConflicts { get; init; }
     public IReadOnlyList<string> MatchedTerms { get; init; } = [];
     public double RelevanceScore { get; init; }
     public CompatibilityTrustStatus TrustStatus { get; init; } = CompatibilityTrustStatus.Unverified;
@@ -221,7 +244,9 @@ public sealed record ModSearchResult
 
 /// <summary>
 /// Combined results of the local catalog and all configured providers.
-/// A failed source is reported in <see cref="Sources"/> and never discards results from other sources.
+/// A failed or partially successful source is reported in <see cref="Sources"/> and never discards
+/// results from other sources. <see cref="HasSourceFailures"/> is true for any source that is not
+/// <see cref="ModSearchSourceStatus.Succeeded"/>, including <see cref="ModSearchSourceStatus.PartialSuccess"/>.
 /// </summary>
 public sealed record ModSearchResponse(
     IReadOnlyList<ModSearchResult> Results,

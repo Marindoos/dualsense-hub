@@ -60,6 +60,77 @@ public sealed class ModSearchServiceTests
     }
 
     [Fact]
+    public async Task SearchAsync_PreservesLocalModFeaturesLimitationsAndConflictsThroughNormalizationAndDedup()
+    {
+        const string limitations = "Не работает в кооперативе.\r\nТребует отключения оверлея.";
+        const string knownConflicts = "Конфликтует с модами HUD.";
+        var repository = new FakeCompatibilityRepository
+        {
+            ByAppIdHandler = (_, _) => Task.FromResult<IReadOnlyList<CompatibilityEntry>>(
+            [
+                Entry(
+                    "Hades",
+                    CatalogMod(
+                        "mod-details",
+                        "Hades DualSense Mod",
+                        sourceUrl: "https://github.com/Owner/Repo",
+                        description: "adaptive triggers",
+                        limitations: limitations,
+                        knownConflicts: knownConflicts,
+                        features:
+                        [
+                            new ModFeature
+                            {
+                                ModId = "mod-details",
+                                Feature = DualSenseFeature.PlayStationIcons,
+                                Value = true
+                            },
+                            new ModFeature
+                            {
+                                ModId = "mod-details",
+                                Feature = DualSenseFeature.HapticFeedback,
+                                Value = false
+                            },
+                            new ModFeature
+                            {
+                                ModId = "mod-details",
+                                Feature = DualSenseFeature.Gyroscope,
+                                Value = null
+                            }
+                        ]))
+            ])
+        };
+        var provider = new FakeModSearchProvider("github", "GitHub", (_, _) => Task.FromResult(new ModSearchProviderResult(
+            [
+                Candidate(
+                    "github:7",
+                    "Hades DualSense Mod",
+                    "haptic feedback",
+                    sourceUrl: "https://github.com/Owner/Repo")
+            ])));
+        var service = new ModSearchService(repository, [provider]);
+
+        var response = await service.SearchAsync(new ModSearchRequest("Hades", 1145360));
+
+        var result = Assert.Single(response.Results);
+        Assert.Equal(ModSearchSourceIds.LocalCatalog, result.SourceId);
+        Assert.Equal("catalog:mod-details", result.StableId);
+        Assert.Equal(CompatibilityTrustStatus.Verified, result.TrustStatus);
+        Assert.Equal(new[] { "dualsense", "adaptive triggers", "haptic feedback" }, result.MatchedTerms);
+
+        Assert.Equal(3, result.Features.Count);
+        var icons = Assert.Single(result.Features, feature => feature.Feature == DualSenseFeature.PlayStationIcons);
+        Assert.True(icons.Value);
+        var haptics = Assert.Single(result.Features, feature => feature.Feature == DualSenseFeature.HapticFeedback);
+        Assert.False(haptics.Value);
+        var gyro = Assert.Single(result.Features, feature => feature.Feature == DualSenseFeature.Gyroscope);
+        Assert.Null(gyro.Value);
+        Assert.DoesNotContain(result.Features, feature => feature.Feature == DualSenseFeature.AdaptiveTriggers);
+        Assert.Equal(limitations, result.Limitations);
+        Assert.Equal(knownConflicts, result.KnownConflicts);
+    }
+
+    [Fact]
     public async Task SearchAsync_ByGameNameFiltersAndRanksLocalCatalogByDualSenseTerms()
     {
         var repository = new FakeCompatibilityRepository
@@ -452,6 +523,46 @@ public sealed class ModSearchServiceTests
         Assert.Equal(ModSearchSourceStatus.Succeeded, state.Status);
         Assert.Equal(1, state.ResultCount);
         Assert.Equal("Пропущено результатов с некорректными данными: 2.", state.Message);
+    }
+
+    [Fact]
+    public async Task SearchAsync_PartialProviderResultKeepsCandidatesAsUnverifiedAndReportsWarning()
+    {
+        var retryAt = new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero);
+        var repository = new FakeCompatibilityRepository
+        {
+            ByAppIdHandler = (_, _) => Task.FromResult<IReadOnlyList<CompatibilityEntry>>(
+            [
+                Entry("Hades", CatalogMod("local", "Hades DualSense Local"))
+            ])
+        };
+        var provider = new FakeModSearchProvider("nexusmods", "Nexus Mods", (_, _) =>
+            Task.FromResult(new ModSearchProviderResult(
+                [
+                    Candidate("nexusmods:1", "Hades DualSense Mod"),
+                    Candidate("bad-url", "Hades DualSense Bad", sourceUrl: "javascript:alert(1)")
+                ],
+                ModSearchSourceStatus.PartialSuccess,
+                "Частичный ответ Nexus Mods.",
+                retryAt)));
+        var service = new ModSearchService(repository, [provider]);
+
+        var response = await service.SearchAsync(new ModSearchRequest("Hades", 1145360));
+
+        Assert.True(response.HasSourceFailures);
+        var external = Assert.Single(response.Results, result => result.SourceId == "nexusmods");
+        Assert.Equal("nexusmods:1", external.StableId);
+        Assert.Equal(CompatibilityTrustStatus.Unverified, external.TrustStatus);
+        var local = Assert.Single(response.Results, result => result.SourceId == ModSearchSourceIds.LocalCatalog);
+        Assert.Equal(CompatibilityTrustStatus.Verified, local.TrustStatus);
+
+        var state = Assert.Single(response.Sources, source => source.SourceId == "nexusmods");
+        Assert.Equal(ModSearchSourceStatus.PartialSuccess, state.Status);
+        Assert.Equal(1, state.ResultCount);
+        Assert.Equal(retryAt, state.RetryAfterAt);
+        Assert.Equal(
+            "Частичный ответ Nexus Mods. Пропущено результатов с некорректными данными: 1.",
+            state.Message);
     }
 
     [Fact]
@@ -998,6 +1109,9 @@ public sealed class ModSearchServiceTests
         Assert.Null(result.UpdatedAt);
         Assert.Equal(activity, result.RepositoryActivityAt);
         Assert.Equal(CompatibilityTrustStatus.Unverified, result.TrustStatus);
+        Assert.Empty(result.Features);
+        Assert.Null(result.Limitations);
+        Assert.Null(result.KnownConflicts);
     }
 
     [Theory]
@@ -1057,7 +1171,10 @@ public sealed class ModSearchServiceTests
         string? version = "1.0",
         DateTimeOffset? updatedAt = null,
         CompatibilityCategory category = CompatibilityCategory.NativeMod,
-        CompatibilityTrustStatus trustStatus = CompatibilityTrustStatus.Verified)
+        CompatibilityTrustStatus trustStatus = CompatibilityTrustStatus.Verified,
+        IReadOnlyList<ModFeature>? features = null,
+        string? limitations = null,
+        string? knownConflicts = null)
     {
         return new Mod
         {
@@ -1070,7 +1187,10 @@ public sealed class ModSearchServiceTests
             Version = version ?? "1.0",
             UpdatedAt = updatedAt,
             Category = category,
-            TrustStatus = trustStatus
+            TrustStatus = trustStatus,
+            Features = features?.ToList() ?? [],
+            Limitations = limitations,
+            KnownConflicts = knownConflicts
         };
     }
 

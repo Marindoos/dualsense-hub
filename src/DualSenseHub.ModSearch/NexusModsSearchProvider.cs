@@ -33,6 +33,8 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
     private const string TooLargeMessage = "Nexus Mods вернул слишком большой ответ поиска.";
     private const string NoGameNameMessage =
         "Nexus Mods: название игры не указано, поэтому игру нельзя сопоставить с Nexus Mods; поиск не выполнен.";
+    private const string PartialWarning =
+        "Nexus Mods: часть поисковых запросов не выполнена; показаны результаты успешно завершённых запросов.";
 
     private static readonly Uri SearchEndpoint =
         new("https://api.nexusmods.com/v3/mods/search", UriKind.Absolute);
@@ -99,6 +101,9 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
 
+        var candidates = new List<ModSearchCandidate>();
+        var skippedItems = 0;
+
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(_options.RequestTimeout);
 
@@ -119,7 +124,12 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
             var lookup = await LookupGameDomainAsync(normalizedGameName, timeoutCts.Token).ConfigureAwait(false);
             if (lookup.Failure is not null)
             {
-                return lookup.Failure;
+                return FailureOrPartial(
+                    candidates,
+                    lookup.Failure.Status,
+                    lookup.Failure.Message ?? "Nexus Mods не смог определить игру.",
+                    lookup.Failure.RetryAfterAt,
+                    skippedItems);
             }
 
             if (lookup.Match == NexusGameLookupMatch.NotFound)
@@ -136,9 +146,7 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
             var gameDomain = lookup.Domain
                 ?? throw new InvalidOperationException("Game lookup succeeded without a domain.");
             var queries = NexusModsSearchRequestBuilder.BuildSearchQueries(request.Keywords);
-            var candidates = new List<ModSearchCandidate>();
             var seenStableIds = new HashSet<string>(StringComparer.Ordinal);
-            var skippedItems = 0;
 
             foreach (var query in queries)
             {
@@ -153,21 +161,35 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
 
                 if (response.StatusCode != HttpStatusCode.OK)
                 {
-                    return await ClassifyErrorResponseAsync(response).ConfigureAwait(false);
+                    var failure = await ClassifyErrorResponseAsync(response).ConfigureAwait(false);
+                    return FailureOrPartial(
+                        candidates,
+                        failure.Status,
+                        failure.Message ?? "Nexus Mods вернул ошибку поиска.",
+                        failure.RetryAfterAt,
+                        skippedItems);
                 }
 
                 var responseBody = await ReadBodyAsync(response.Content, timeoutCts.Token).ConfigureAwait(false);
                 if (responseBody is null)
                 {
-                    return Failure(ModSearchSourceStatus.InvalidResponse, TooLargeMessage);
+                    return FailureOrPartial(
+                        candidates,
+                        ModSearchSourceStatus.InvalidResponse,
+                        TooLargeMessage,
+                        null,
+                        skippedItems);
                 }
 
                 var parsed = NexusModsSearchResponseParser.Parse(responseBody);
                 if (!parsed.IsValid)
                 {
-                    return Failure(
+                    return FailureOrPartial(
+                        candidates,
                         ModSearchSourceStatus.InvalidResponse,
-                        parsed.ErrorMessage ?? "Nexus Mods вернул некорректные данные поиска.");
+                        parsed.ErrorMessage ?? "Nexus Mods вернул некорректные данные поиска.",
+                        null,
+                        skippedItems);
                 }
 
                 skippedItems += parsed.SkippedItems;
@@ -192,16 +214,67 @@ public sealed class NexusModsSearchProvider : IModSearchProvider
         }
         catch (OperationCanceledException)
         {
-            return Failure(ModSearchSourceStatus.TimedOut, TimeoutMessage);
+            return FailureOrPartial(
+                candidates,
+                ModSearchSourceStatus.TimedOut,
+                TimeoutMessage,
+                null,
+                skippedItems);
         }
         catch (HttpRequestException)
         {
-            return Failure(ModSearchSourceStatus.Failed, ConnectionFailureMessage);
+            return FailureOrPartial(
+                candidates,
+                ModSearchSourceStatus.Failed,
+                ConnectionFailureMessage,
+                null,
+                skippedItems);
         }
         catch (IOException)
         {
-            return Failure(ModSearchSourceStatus.Failed, ResponseFailureMessage);
+            return FailureOrPartial(
+                candidates,
+                ModSearchSourceStatus.Failed,
+                ResponseFailureMessage,
+                null,
+                skippedItems);
         }
+    }
+
+    private static ModSearchProviderResult FailureOrPartial(
+        IReadOnlyList<ModSearchCandidate> collectedCandidates,
+        ModSearchSourceStatus status,
+        string message,
+        DateTimeOffset? retryAfterAt,
+        int skippedItems)
+    {
+        if (collectedCandidates.Count == 0)
+        {
+            return new ModSearchProviderResult([], status, message, retryAfterAt);
+        }
+
+        return new ModSearchProviderResult(
+            collectedCandidates.ToArray(),
+            ModSearchSourceStatus.PartialSuccess,
+            BuildPartialMessage(message, skippedItems),
+            retryAfterAt);
+    }
+
+    private static string BuildPartialMessage(string failureMessage, int skippedItems)
+    {
+        var parts = new List<string>(3) { PartialWarning };
+        if (!string.IsNullOrWhiteSpace(failureMessage))
+        {
+            parts.Add(failureMessage.Trim());
+        }
+
+        if (skippedItems > 0)
+        {
+            parts.Add(
+                $"Пропущено некорректных записей Nexus Mods: {skippedItems.ToString(CultureInfo.InvariantCulture)}.");
+        }
+
+        return string.Join(" ", parts);
     }
 
     private async Task<GameLookupOutcome> LookupGameDomainAsync(

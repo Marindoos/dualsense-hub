@@ -18,12 +18,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private readonly ICompatibilityRepository _compatibilityRepository;
     private readonly ICompatibilityCatalogImporter _catalogImporter;
     private readonly ICompatibilityFilePicker _filePicker;
+    private readonly IModSearchService _modSearchService;
+    private readonly IExternalLinkLauncher _linkLauncher;
     private readonly ILogger _logger;
     private string _searchText = string.Empty;
+    private string _searchKeywordsText = string.Empty;
     private string _status = "Готово к сканированию Steam.";
     private string _importStatus = "Импорт локального JSON-каталога ещё не выполнялся.";
+    private string _searchStatus = "Выберите игру, чтобы искать модификации.";
     private bool _isBusy;
     private bool _isImporting;
+    private bool _isSearching;
+    private bool _searchHasError;
+    private bool _isSearchPartial;
+    private bool _isSearchEmpty;
     private Game? _selectedGame;
     private bool _isReplacingGames;
     private CancellationTokenSource? _compatibilityLoadCts;
@@ -33,6 +41,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private bool _isCompatibilityEmpty;
     private string _compatibilityMessage =
         "Выберите игру в списке, чтобы посмотреть сведения о совместимости.";
+    private CancellationTokenSource? _searchCts;
+    private long _searchVersion;
 
     public MainWindowViewModel(
         IGameScanner scanner,
@@ -40,6 +50,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         ICompatibilityRepository compatibilityRepository,
         ICompatibilityCatalogImporter catalogImporter,
         ICompatibilityFilePicker filePicker,
+        IModSearchService modSearchService,
+        IExternalLinkLauncher linkLauncher,
         ILogger logger)
     {
         _scanner = scanner;
@@ -47,26 +59,33 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _compatibilityRepository = compatibilityRepository;
         _catalogImporter = catalogImporter;
         _filePicker = filePicker;
+        _modSearchService = modSearchService;
+        _linkLauncher = linkLauncher;
         _logger = logger;
         GamesView = CollectionViewSource.GetDefaultView(Games);
         GamesView.Filter = FilterGame;
         ScanCommand = new RelayCommand(
             async () => await ScanAsync(),
-            () => !IsBusy && !IsImporting);
+            () => !IsBusy && !IsImporting && !IsSearching);
         ImportCatalogCommand = new RelayCommand(
             () => ImportTask = ImportCatalogAsync(),
-            () => !IsImporting && !IsBusy);
+            () => !IsImporting && !IsBusy && !IsSearching);
+        SearchCommand = new RelayCommand(StartSearch, () => CanSearch);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public ObservableCollection<Game> Games { get; } = [];
     public ObservableCollection<CompatibilityEntryViewModel> CompatibilityEntries { get; } = [];
+    public ObservableCollection<ModSearchResultViewModel> SearchResults { get; } = [];
+    public ObservableCollection<ModSearchSourceViewModel> SearchSources { get; } = [];
     public ICollectionView GamesView { get; }
     public RelayCommand ScanCommand { get; }
     public RelayCommand ImportCatalogCommand { get; }
+    public RelayCommand SearchCommand { get; }
     public Task ImportTask { get; private set; } = Task.CompletedTask;
     public Task CompatibilityLoadTask { get; private set; } = Task.CompletedTask;
+    public Task SearchTask { get; private set; } = Task.CompletedTask;
 
     public Game? SelectedGame
     {
@@ -80,6 +99,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
             NotifySelectedGameDetailsChanged();
             StartCompatibilityLoad(value);
+            ResetSearchForSelection(value is not null);
         }
     }
 
@@ -99,6 +119,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 GamesView.Refresh();
             }
         }
+    }
+
+    public string SearchKeywordsText
+    {
+        get => _searchKeywordsText;
+        set => SetField(ref _searchKeywordsText, value);
+    }
+
+    public string SearchStatus
+    {
+        get => _searchStatus;
+        private set => SetField(ref _searchStatus, value);
     }
 
     public string Status
@@ -136,6 +168,40 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             }
         }
     }
+
+    public bool IsSearching
+    {
+        get => _isSearching;
+        private set
+        {
+            if (SetField(ref _isSearching, value))
+            {
+                NotifyCommandStatesChanged();
+            }
+        }
+    }
+
+    public bool SearchHasError
+    {
+        get => _searchHasError;
+        private set => SetField(ref _searchHasError, value);
+    }
+
+    public bool IsSearchPartial
+    {
+        get => _isSearchPartial;
+        private set => SetField(ref _isSearchPartial, value);
+    }
+
+    public bool IsSearchEmpty
+    {
+        get => _isSearchEmpty;
+        private set => SetField(ref _isSearchEmpty, value);
+    }
+
+    public bool HasSearchResults => SearchResults.Count > 0;
+
+    public bool CanSearch => _selectedGame is not null && !IsSearching && !IsBusy && !IsImporting;
 
     public bool IsCompatibilityLoading
     {
@@ -231,6 +297,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 result.DatabaseVersion,
                 result.EntryCount);
 
+            // A successful catalog import can remove or change local search results, so discard any
+            // previously displayed search state for the current selection.
+            ResetSearchForSelection(_selectedGame is not null);
+
             if (_selectedGame is not null)
             {
                 StartCompatibilityLoad(_selectedGame);
@@ -287,6 +357,343 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         finally
         {
             IsBusy = false;
+        }
+    }
+
+    private void ResetSearchForSelection(bool hasSelection)
+    {
+        CancelSearch();
+        _searchVersion++;
+        ReplaceSearchResults([]);
+        ReplaceSearchSources([]);
+        IsSearching = false;
+        SearchHasError = false;
+        IsSearchPartial = false;
+        IsSearchEmpty = false;
+        SearchStatus = hasSelection
+            ? "Нажмите «Найти модификации», чтобы искать решения для выбранной игры."
+            : "Выберите игру, чтобы искать модификации.";
+        SearchTask = Task.CompletedTask;
+        NotifyCommandStatesChanged();
+    }
+
+    private void StartSearch()
+    {
+        if (!CanSearch)
+        {
+            return;
+        }
+
+        var game = _selectedGame!;
+        if (!TryParseKeywords(_searchKeywordsText, out var keywords, out var keywordError))
+        {
+            ShowSearchValidationError(keywordError!);
+            return;
+        }
+
+        ModSearchRequest request;
+        try
+        {
+            request = new ModSearchRequest(game.Name, game.SteamAppId, keywords);
+        }
+        catch (ArgumentException exception)
+        {
+            _logger.Warning(
+                exception,
+                "Mod search request validation failed for game {GameName} (Steam AppID {SteamAppId})",
+                game.Name,
+                game.SteamAppId);
+            ShowSearchValidationError(
+                "Не удалось начать поиск: проверьте название игры и ключевые слова.");
+            return;
+        }
+
+        CancelSearch();
+        var version = ++_searchVersion;
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        ReplaceSearchResults([]);
+        ReplaceSearchSources([]);
+        SearchHasError = false;
+        IsSearchPartial = false;
+        IsSearchEmpty = false;
+        IsSearching = true;
+        SearchStatus = $"Поиск модификаций для «{game.Name}»…";
+        _logger.Information(
+            "Mod search started for {GameName} (Steam AppID {SteamAppId}) with {KeywordCount} keywords",
+            game.Name,
+            game.SteamAppId,
+            request.Keywords.Count);
+        SearchTask = RunSearchAsync(game, request, cts, version);
+    }
+
+    private void ShowSearchValidationError(string message)
+    {
+        CancelSearch();
+        _searchVersion++;
+        ReplaceSearchResults([]);
+        ReplaceSearchSources([]);
+        IsSearching = false;
+        SearchHasError = true;
+        IsSearchPartial = false;
+        IsSearchEmpty = false;
+        SearchStatus = message;
+        NotifyCommandStatesChanged();
+    }
+
+    private async Task RunSearchAsync(
+        Game game,
+        ModSearchRequest request,
+        CancellationTokenSource cts,
+        long version)
+    {
+        try
+        {
+            // Keep all synchronous repository/provider work and asynchronous network waits off the UI thread.
+            var response = await Task.Run(
+                () => _modSearchService.SearchAsync(request, cts.Token),
+                cts.Token);
+            if (version != _searchVersion)
+            {
+                return;
+            }
+
+            if (response is null)
+            {
+                throw new InvalidOperationException("Mod search service returned no response.");
+            }
+
+            ApplySearchResponse(game, response);
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+            // A newer selection or request superseded this search; its state must not be overwritten.
+        }
+        catch (Exception exception)
+        {
+            if (version != _searchVersion)
+            {
+                _logger.Warning(
+                    exception,
+                    "Discarded stale mod search failure for game {GameName} (Steam AppID {SteamAppId})",
+                    game.Name,
+                    game.SteamAppId);
+                return;
+            }
+
+            _logger.Error(
+                exception,
+                "Mod search failed for game {GameName} (Steam AppID {SteamAppId})",
+                game.Name,
+                game.SteamAppId);
+            ReplaceSearchResults([]);
+            ReplaceSearchSources([]);
+            SearchHasError = true;
+            IsSearchPartial = false;
+            IsSearchEmpty = false;
+            SearchStatus = "Не удалось выполнить поиск модификаций. Подробности записаны в журнал.";
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _searchCts, null, cts);
+            cts.Dispose();
+            if (version == _searchVersion)
+            {
+                IsSearching = false;
+            }
+        }
+    }
+
+    private void ApplySearchResponse(Game game, ModSearchResponse response)
+    {
+        var sourceNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var source in response.Sources)
+        {
+            if (!sourceNames.ContainsKey(source.SourceId))
+            {
+                sourceNames[source.SourceId] = source.DisplayName;
+            }
+        }
+
+        var sourceItems = response.Sources
+            .Select(source => new ModSearchSourceViewModel(source))
+            .ToArray();
+        var resultItems = response.Results
+            .Select(result => new ModSearchResultViewModel(
+                result,
+                sourceNames.GetValueOrDefault(result.SourceId, result.SourceId),
+                OpenResultPage))
+            .ToArray();
+        ReplaceSearchSources(sourceItems);
+        ReplaceSearchResults(resultItems);
+
+        var hasResults = resultItems.Length > 0;
+        var hasUsableSource = response.Sources.Any(source =>
+            source.Status is ModSearchSourceStatus.Succeeded or ModSearchSourceStatus.PartialSuccess);
+        var hasSourceFailures = response.HasSourceFailures;
+        SearchHasError = !hasUsableSource;
+        IsSearchPartial = !SearchHasError && hasSourceFailures;
+        IsSearchEmpty = !SearchHasError && !IsSearchPartial && !hasResults;
+        if (SearchHasError)
+        {
+            SearchStatus =
+                "Не удалось выполнить поиск: все источники завершились с ошибкой. Состояние каждого источника показано ниже.";
+        }
+        else if (IsSearchPartial)
+        {
+            SearchStatus = hasResults
+                ? $"Поиск завершён частично: найдено результатов: {resultItems.Length}, но есть источники с предупреждениями или ошибками."
+                : "Поиск завершён частично: подходящих результатов нет, но часть источников вернула предупреждения или ошибки.";
+        }
+        else if (IsSearchEmpty)
+        {
+            SearchStatus = "Поиск завершён: подходящих модификаций не найдено.";
+        }
+        else
+        {
+            SearchStatus = $"Поиск завершён: найдено результатов: {resultItems.Length}.";
+        }
+
+        _logger.Information(
+            "Mod search completed for {GameName} (Steam AppID {SteamAppId}): {ResultCount} results, {SourceFailureCount} source warnings or failures",
+            game.Name,
+            game.SteamAppId,
+            resultItems.Length,
+            response.Sources.Count(source => source.Status != ModSearchSourceStatus.Succeeded));
+        foreach (var source in response.Sources.Where(source =>
+                     source.Status != ModSearchSourceStatus.Succeeded))
+        {
+            _logger.Warning(
+                "Mod search source {SourceId} finished with {Status}: {Message}",
+                source.SourceId,
+                source.Status,
+                source.Message);
+        }
+    }
+
+    private void OpenResultPage(ModSearchResultViewModel result)
+    {
+        try
+        {
+            if (!_linkLauncher.TryOpen(result.SourceUrl))
+            {
+                _logger.Warning(
+                    "Mod search source page URL was rejected by the external link launcher for {StableId} from {SourceId}",
+                    result.StableId,
+                    result.SourceId);
+                SearchStatus =
+                    "Не удалось открыть оригинальную страницу модификации. Подробности записаны в журнал.";
+                return;
+            }
+
+            _logger.Information(
+                "Opened mod search source page for {StableId} from {SourceId}",
+                result.StableId,
+                result.SourceId);
+        }
+        catch (Exception exception)
+        {
+            _logger.Error(
+                exception,
+                "Failed to open mod search source page for {StableId} from {SourceId}",
+                result.StableId,
+                result.SourceId);
+            SearchStatus =
+                "Не удалось открыть оригинальную страницу модификации. Подробности записаны в журнал.";
+        }
+    }
+
+    private static bool TryParseKeywords(
+        string? text,
+        out IReadOnlyList<string> keywords,
+        out string? errorMessage)
+    {
+        keywords = [];
+        errorMessage = null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        var parsed = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in text.Split([',', ';', '\r', '\n'], StringSplitOptions.None))
+        {
+            var keyword = part.Trim();
+            if (keyword.Length == 0)
+            {
+                continue;
+            }
+
+            if (keyword.Any(char.IsControl))
+            {
+                errorMessage = "Ключевые слова не должны содержать управляющие символы.";
+                return false;
+            }
+
+            if (keyword.Length > ModSearchRequest.MaxKeywordLength)
+            {
+                errorMessage =
+                    $"Каждое ключевое слово должно быть не длиннее {ModSearchRequest.MaxKeywordLength} символов.";
+                return false;
+            }
+
+            if (seen.Add(keyword))
+            {
+                parsed.Add(keyword);
+            }
+        }
+
+        if (parsed.Count > ModSearchRequest.MaxKeywords)
+        {
+            errorMessage =
+                $"Можно указать не более {ModSearchRequest.MaxKeywords} ключевых слов (через запятую).";
+            return false;
+        }
+
+        keywords = parsed;
+        return true;
+    }
+
+    private void CancelSearch()
+    {
+        var cts = Interlocked.Exchange(ref _searchCts, null);
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The previous search has already completed and disposed its token source.
+        }
+        catch (AggregateException exception)
+        {
+            _logger.Warning(exception, "Failed to cancel the previous mod search");
+        }
+    }
+
+    private void ReplaceSearchResults(IEnumerable<ModSearchResultViewModel> results)
+    {
+        SearchResults.Clear();
+        foreach (var result in results)
+        {
+            SearchResults.Add(result);
+        }
+
+        OnPropertyChanged(nameof(HasSearchResults));
+    }
+
+    private void ReplaceSearchSources(IEnumerable<ModSearchSourceViewModel> sources)
+    {
+        SearchSources.Clear();
+        foreach (var source in sources)
+        {
+            SearchSources.Add(source);
         }
     }
 
@@ -446,18 +853,22 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SelectedGame));
         NotifySelectedGameDetailsChanged();
         StartCompatibilityLoad(game);
+        ResetSearchForSelection(game is not null);
     }
 
     private void NotifySelectedGameDetailsChanged()
     {
         OnPropertyChanged(nameof(SelectedGameTitle));
         OnPropertyChanged(nameof(SelectedGameAppIdText));
+        OnPropertyChanged(nameof(CanSearch));
     }
 
     private void NotifyCommandStatesChanged()
     {
         ScanCommand.NotifyCanExecuteChanged();
         ImportCatalogCommand.NotifyCanExecuteChanged();
+        SearchCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(CanSearch));
     }
 
     private static string FormatImportFailure(CompatibilityImportResult result)

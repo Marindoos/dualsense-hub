@@ -1054,7 +1054,39 @@ public sealed class NexusModsSearchProviderTests
     }
 
     [Fact]
-    public async Task SearchAsync_RateLimited429OnLaterQueryStopsOperationWithoutPartialResults()
+    public async Task SearchAsync_RateLimited429OnLaterQueryPreservesPartialResultsAndWarning()
+    {
+        var observedQueries = new List<string>();
+        var (provider, handler) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: async (request, cancellationToken) =>
+                {
+                    var query = await ReadQueryAsync(request, cancellationToken);
+                    observedQueries.Add(query);
+                    return query == "dual sense"
+                        ? JsonResponse(
+                            HttpStatusCode.OK,
+                            WrapMods(ValidModJson, "\"not an object\""))
+                        : JsonResponse(HttpStatusCode.TooManyRequests, """{ "title": "Too Many Requests" }""");
+                }),
+            timeProvider: new FixedTimeProvider(FixedNow));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.PartialSuccess, result.Status);
+        var candidate = Assert.Single(result.Candidates);
+        Assert.Equal("nexusmods:17983028068567", candidate.StableId);
+        Assert.Equal(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
+        Assert.Contains("часть поисковых запросов не выполнена", result.Message);
+        Assert.Contains("ограничил частоту запросов", result.Message);
+        Assert.Contains("Пропущено некорректных записей Nexus Mods: 1.", result.Message);
+        Assert.Equal(new[] { "dual sense", "ps5" }, observedQueries);
+        Assert.Equal(3, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SearchAsync_InvalidJsonOnLaterQueryPreservesPartialResultsAndWarning()
     {
         var observedQueries = new List<string>();
         var (provider, handler) = CreateProvider(
@@ -1066,15 +1098,60 @@ public sealed class NexusModsSearchProviderTests
                     observedQueries.Add(query);
                     return query == "dual sense"
                         ? JsonResponse(HttpStatusCode.OK, WrapMods(ValidModJson))
-                        : JsonResponse(HttpStatusCode.TooManyRequests, """{ "title": "Too Many Requests" }""");
-                }),
-            timeProvider: new FixedTimeProvider(FixedNow));
+                        : JsonResponse(HttpStatusCode.OK, "not json");
+                }));
 
         var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
 
-        Assert.Equal(ModSearchSourceStatus.RateLimited, result.Status);
-        Assert.Empty(result.Candidates);
-        Assert.Equal(new DateTimeOffset(2026, 12, 26, 11, 0, 0, TimeSpan.Zero), result.RetryAfterAt);
+        Assert.Equal(ModSearchSourceStatus.PartialSuccess, result.Status);
+        var candidate = Assert.Single(result.Candidates);
+        Assert.Equal("nexusmods:17983028068567", candidate.StableId);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Contains("часть поисковых запросов не выполнена", result.Message);
+        Assert.Contains("некорректный JSON", result.Message);
+        Assert.Equal(new[] { "dual sense", "ps5" }, observedQueries);
+        Assert.Equal(3, handler.CallCount);
+    }
+
+    [Theory]
+    [InlineData("network", "Не удалось подключиться к Nexus Mods.")]
+    [InlineData("io", "Не удалось получить ответ Nexus Mods.")]
+    [InlineData("timeout", "Nexus Mods не ответил вовремя.")]
+    public async Task SearchAsync_LaterQueryTransportFailurePreservesPartialResultsAndWarning(
+        string failureKind,
+        string expectedFailureMessage)
+    {
+        var observedQueries = new List<string>();
+        var (provider, handler) = CreateProvider(
+            Router(
+                lookupJson: HadesLookupJson,
+                search: async (request, cancellationToken) =>
+                {
+                    var query = await ReadQueryAsync(request, cancellationToken);
+                    observedQueries.Add(query);
+                    if (query == "dual sense")
+                    {
+                        return JsonResponse(HttpStatusCode.OK, WrapMods(ValidModJson));
+                    }
+
+                    Exception failure = failureKind switch
+                    {
+                        "network" => new HttpRequestException("sensitive network detail"),
+                        "io" => new IOException("sensitive io detail"),
+                        _ => new TaskCanceledException("sensitive timeout detail")
+                    };
+                    return await Task.FromException<HttpResponseMessage>(failure);
+                }));
+
+        var result = await provider.SearchAsync(new ModSearchRequest("Hades", null));
+
+        Assert.Equal(ModSearchSourceStatus.PartialSuccess, result.Status);
+        var candidate = Assert.Single(result.Candidates);
+        Assert.Equal("nexusmods:17983028068567", candidate.StableId);
+        Assert.Null(result.RetryAfterAt);
+        Assert.Contains("часть поисковых запросов не выполнена", result.Message);
+        Assert.Contains(expectedFailureMessage, result.Message);
+        Assert.DoesNotContain("sensitive", result.Message);
         Assert.Equal(new[] { "dual sense", "ps5" }, observedQueries);
         Assert.Equal(3, handler.CallCount);
     }
