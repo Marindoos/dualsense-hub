@@ -1,0 +1,77 @@
+namespace DualSenseHub.Core.Models;
+
+/// <summary>
+/// Contract constants for declarative installation scenarios (Phase 4).
+/// Scenarios can only place or delete files; the format has no operations for executing files,
+/// loading libraries, running shell commands, or following manual README instructions.
+/// </summary>
+public static class InstallScenarioContract
+{
+    public const int SupportedSchemaVersion = 1;
+    public const int MaxActions = 256;
+    public const int MaxIdentifierLength = 128;
+    public const int MaxModIdLength = 128;
+    public const int MaxModVersionLength = 128;
+
+    public const string CopyFileOperation = "copy_file";
+    public const string DeleteFileOperation = "delete_file";
+
+    public const string BackupIfExistsPolicy = "if_exists";
+    public const string BackupRequiredPolicy = "required";
+
+    public static IReadOnlyList<string> SupportedOperations { get; } =
+        [CopyFileOperation, DeleteFileOperation];
+
+    public static IReadOnlyList<string> SupportedBackupPolicies { get; } =
+        [BackupIfExistsPolicy, BackupRequiredPolicy];
+}
+
+/// <summary>
+/// Minimal allowlist of file operations available to declarative scenarios.
+/// </summary>
+public enum InstallScenarioOperation
+{
+    CopyFile,
+    DeleteFile
+}
+
+/// <summary>
+/// Backup requirement attached to every scenario action.
+/// <see cref="IfExists"/> allows copying a new file without a backup and requires a backup when the target exists.
+/// <see cref="Required"/> requires a backup of the existing target before deleting it.
+/// </summary>
+public enum InstallScenarioBackupPolicy
+{
+    IfExists,
+    Required
+}
+
+/// <summary>
+/// One declarative file action. <see cref="ActionId"/> is a stable key within the scenario;
+/// operation history and backup records reference the action by scenario id, action id, and target path.
+/// </summary>
+public sealed record InstallScenarioAction(
+    string ActionId,
+    InstallScenarioOperation Operation,
+    string? SourcePath,
+    string TargetPath,
+    InstallScenarioBackupPolicy BackupPolicy);
+
+/// <summary>
+/// Validated declarative installation scenario. Parsing and validation never modify files or start processes.
+/// The parser returns <see cref="Actions"/> as a read-only collection; executors must still revalidate the
+/// scenario before applying it because records can also be constructed without the parser.
+/// </summary>
+public sealed record InstallScenario(
+    int SchemaVersion,
+    string ScenarioId,
+    string ModId,
+    string ModVersion,
+    IReadOnlyList<InstallScenarioAction> Actions);
+
+public sealed record InstallScenarioValidationIssue(string Path, string Message);
+
+public sealed record InstallScenarioParseResult(
+    bool Succeeded,
+    InstallScenario? Scenario,
+    IReadOnlyList<InstallScenarioValidationIssue> Issues);
