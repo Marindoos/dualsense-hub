@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using DualSenseHub.Core.Models;
 using DualSenseHub.ModInstaller;
@@ -606,6 +607,75 @@ public sealed class InstallScenarioParserTests
             result.Issues,
             issue => issue.Path == "$.actions[1].target"
                 && issue.Message.Contains(expectedMessage, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Parse_AcceptsDocumentExactlyAtOneMebibyteByteLimit()
+    {
+        var baseJson = MinimalDocument(CopyAction());
+        var paddingLength = InstallScenarioContract.MaxDocumentBytes - Encoding.UTF8.GetByteCount(baseJson);
+        var json = baseJson + new string(' ', paddingLength);
+
+        Assert.Equal(InstallScenarioContract.MaxDocumentBytes, Encoding.UTF8.GetByteCount(json));
+
+        var result = InstallScenarioParser.Parse(json);
+
+        Assert.True(result.Succeeded, string.Join("; ", result.Issues.Select(issue => $"{issue.Path}: {issue.Message}")));
+        Assert.Empty(result.Issues);
+        var scenario = Assert.IsType<InstallScenario>(result.Scenario);
+        Assert.Equal("scenario-1", scenario.ScenarioId);
+        Assert.Single(scenario.Actions);
+    }
+
+    [Fact]
+    public void Parse_RejectsDocumentOneByteAboveOneMebibyteLimitBeforeJsonParsing()
+    {
+        var baseJson = MinimalDocument(CopyAction());
+        var paddingLength = InstallScenarioContract.MaxDocumentBytes - Encoding.UTF8.GetByteCount(baseJson) + 1;
+        var json = baseJson + new string(' ', paddingLength);
+
+        Assert.Equal(InstallScenarioContract.MaxDocumentBytes + 1, Encoding.UTF8.GetByteCount(json));
+
+        var result = InstallScenarioParser.Parse(json);
+
+        AssertIssue(result, "$", "1 МиБ");
+        Assert.Contains(
+            result.Issues,
+            issue => issue.Message.Contains(
+                InstallScenarioContract.MaxDocumentBytes.ToString(),
+                StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            result.Issues,
+            issue => issue.Message.Contains("Некорректный JSON", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Parse_RejectsOversizedMalformedJsonBySizeLimitBeforeJsonParsing()
+    {
+        var json = new string('x', InstallScenarioContract.MaxDocumentBytes + 1);
+
+        var result = InstallScenarioParser.Parse(json);
+
+        AssertIssue(result, "$", "1 МиБ");
+        Assert.DoesNotContain(
+            result.Issues,
+            issue => issue.Message.Contains("Некорректный JSON", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Parse_MeasuresDocumentLimitInUtf8BytesNotCharacters()
+    {
+        const string filler = "ж";
+        var requiredCharacters = (InstallScenarioContract.MaxDocumentBytes / 2) + 1;
+        var json = "{\"mod_id\":\"" + new string('ж', requiredCharacters) + "\"}";
+
+        Assert.True(json.Length < InstallScenarioContract.MaxDocumentBytes);
+        Assert.True(Encoding.UTF8.GetByteCount(json) > InstallScenarioContract.MaxDocumentBytes);
+
+        var result = InstallScenarioParser.Parse(json);
+
+        AssertIssue(result, "$", "1 МиБ");
+        Assert.Equal(2, Encoding.UTF8.GetBytes(filler).Length);
     }
 
     private static InstallScenarioParseResult ParseFromTempFile(string json)

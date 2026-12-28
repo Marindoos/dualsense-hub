@@ -1,5 +1,6 @@
 using DualSenseHub.Core.Models;
 using DualSenseHub.Database;
+using DualSenseHub.ModInstaller;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -515,7 +516,7 @@ public sealed class CompatibilityRepositoryTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(SingleEntryCatalogJson)).Succeeded);
 
         var connectionString = new SqliteConnectionStringBuilder
@@ -576,7 +577,7 @@ public sealed class CompatibilityRepositoryTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(SingleEntryCatalogJson)).Succeeded);
 
         var setupConnectionString = new SqliteConnectionStringBuilder

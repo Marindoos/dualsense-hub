@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Serilog;
 using DualSenseHub.Database;
 using DualSenseHub.GameScanner;
+using DualSenseHub.ModInstaller;
 
 namespace DualSenseHub.App;
 
@@ -23,12 +24,14 @@ public sealed class AppServices : IDisposable
         MainWindowViewModel viewModel,
         IModSearchService searchService,
         IReadOnlyList<IModSearchProvider> searchProviders,
+        IInstallScenarioCatalog installScenarioCatalog,
         HttpClient? gitHubHttpClient,
         HttpClient? nexusModsHttpClient)
     {
         ViewModel = viewModel;
         SearchService = searchService;
         SearchProviders = searchProviders;
+        InstallScenarioCatalog = installScenarioCatalog;
         _gitHubHttpClient = gitHubHttpClient;
         _nexusModsHttpClient = nexusModsHttpClient;
     }
@@ -36,6 +39,7 @@ public sealed class AppServices : IDisposable
     public MainWindowViewModel ViewModel { get; }
     public IModSearchService SearchService { get; }
     public IReadOnlyList<IModSearchProvider> SearchProviders { get; }
+    public IInstallScenarioCatalog InstallScenarioCatalog { get; }
 
     public void Dispose()
     {
@@ -63,6 +67,8 @@ public static class AppComposition
         ArgumentNullException.ThrowIfNull(logger);
 
         var compatibilityRepository = new CompatibilityRepository(databaseOptions);
+        var installScenarioValidator = new InstallScenarioValidator();
+        var installScenarioCatalog = new InstallScenarioCatalog(databaseOptions, installScenarioValidator);
         HttpClient? gitHubHttpClient = null;
         HttpClient? nexusModsHttpClient = null;
         IReadOnlyList<IModSearchProvider> providers;
@@ -91,7 +97,7 @@ public static class AppComposition
             new SteamGameScanner(new SteamInstallLocator()),
             new GameRepository(databaseOptions),
             compatibilityRepository,
-            new CompatibilityCatalogImporter(databaseOptions),
+            new CompatibilityCatalogImporter(databaseOptions, installScenarioValidator),
             compatibilityFilePicker ?? new CompatibilityFilePicker(),
             searchService,
             linkLauncher ?? new ExternalLinkLauncher(),
@@ -100,6 +106,7 @@ public static class AppComposition
             viewModel,
             searchService,
             providers,
+            installScenarioCatalog,
             gitHubHttpClient,
             nexusModsHttpClient);
     }

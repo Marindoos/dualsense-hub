@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using DualSenseHub.Core.Abstractions;
 using DualSenseHub.Core.Models;
 using DualSenseHub.Core.Validation;
 
@@ -14,7 +16,8 @@ internal sealed record ParsedCompatibilityCatalog(
 
 internal sealed class CompatibilityCatalogJsonParser
 {
-    public const int SupportedSchemaVersion = 1;
+    public const int FirstSupportedSchemaVersion = 1;
+    public const int LatestSupportedSchemaVersion = 2;
 
     private const int MaxGameNameLength = 256;
     private const int MaxDatabaseVersionLength = 128;
@@ -45,6 +48,11 @@ internal sealed class CompatibilityCatalogJsonParser
         "supported_game_versions", "author", "updated_at", "trust_status", "install_instructions",
         "uninstall_instructions", "limitations", "known_conflicts", "expected_sha256", "features", "versions",
         "compatibility_confirmed", "installation_verified"
+    };
+
+    private static readonly HashSet<string> ModFieldsV2 = new(ModFields, StringComparer.Ordinal)
+    {
+        "install_scenarios"
     };
 
     private static readonly HashSet<string> ModVersionFields = new(StringComparer.Ordinal)
@@ -95,39 +103,74 @@ internal sealed class CompatibilityCatalogJsonParser
 
     private readonly List<CompatibilityValidationIssue> _issues;
     private readonly bool _validateImportPolicy;
+    private readonly IInstallScenarioValidator _scenarioValidator;
     private readonly HashSet<int> _gameAppIds = [];
     private readonly HashSet<string> _modIds = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _scenarioIds = new(StringComparer.Ordinal);
+    private readonly HashSet<(string ModId, string ModVersion)> _scenarioBindings = [];
+    private int _schemaVersion;
 
     private CompatibilityCatalogJsonParser(
         List<CompatibilityValidationIssue> issues,
-        bool validateImportPolicy)
+        bool validateImportPolicy,
+        IInstallScenarioValidator scenarioValidator)
     {
         _issues = issues;
         _validateImportPolicy = validateImportPolicy;
+        _scenarioValidator = scenarioValidator;
     }
 
-    public static ParsedCompatibilityCatalog? Parse(string? json, List<CompatibilityValidationIssue> issues)
+    public static ParsedCompatibilityCatalog? Parse(
+        string? json,
+        IInstallScenarioValidator scenarioValidator,
+        List<CompatibilityValidationIssue> issues)
     {
-        return ParseCore(json, issues, validateImportPolicy: true);
+        ArgumentNullException.ThrowIfNull(scenarioValidator);
+        return ParseCore(
+            json,
+            scenarioValidator,
+            issues,
+            validateImportPolicy: true,
+            maxDocumentBytes: CompatibilityCatalogContract.MaxImportDocumentBytes);
     }
 
     /// <summary>
     /// Parses an already stored catalog payload during rollback. Structural JSON/schema checks stay strict,
-    /// but validation-policy rules that were added after an older payload was imported are not re-applied,
-    /// so strengthening import rules never makes a previously saved version impossible to restore.
+    /// but validation-policy rules and the new-import document size limit are not re-applied, so a catalog
+    /// accepted by an earlier app version remains restorable after its SHA-256 has been verified.
     /// </summary>
     public static ParsedCompatibilityCatalog? ParseStoredPayload(
         string? json,
+        IInstallScenarioValidator scenarioValidator,
         List<CompatibilityValidationIssue> issues)
     {
-        return ParseCore(json, issues, validateImportPolicy: false);
+        ArgumentNullException.ThrowIfNull(scenarioValidator);
+        return ParseCore(
+            json,
+            scenarioValidator,
+            issues,
+            validateImportPolicy: false,
+            maxDocumentBytes: null);
     }
 
     private static ParsedCompatibilityCatalog? ParseCore(
         string? json,
+        IInstallScenarioValidator scenarioValidator,
         List<CompatibilityValidationIssue> issues,
-        bool validateImportPolicy)
+        bool validateImportPolicy,
+        int? maxDocumentBytes)
     {
+        if (maxDocumentBytes is not null
+            && !string.IsNullOrEmpty(json)
+            && Encoding.UTF8.GetByteCount(json) > maxDocumentBytes.Value)
+        {
+            var maxMiB = maxDocumentBytes.Value / (1024 * 1024);
+            issues.Add(new CompatibilityValidationIssue(
+                "$",
+                $"Размер JSON-документа каталога превышает {maxMiB} МиБ ({maxDocumentBytes.Value} байт)."));
+            return null;
+        }
+
         if (string.IsNullOrWhiteSpace(json))
         {
             issues.Add(new CompatibilityValidationIssue("$", "JSON-документ пуст."));
@@ -158,7 +201,7 @@ internal sealed class CompatibilityCatalogJsonParser
 
         using (document)
         {
-            var parser = new CompatibilityCatalogJsonParser(issues, validateImportPolicy);
+            var parser = new CompatibilityCatalogJsonParser(issues, validateImportPolicy, scenarioValidator);
             try
             {
                 var result = parser.ParseDocument(document.RootElement);
@@ -187,14 +230,15 @@ internal sealed class CompatibilityCatalogJsonParser
             return null;
         }
 
-        if (schemaVersion != SupportedSchemaVersion)
+        if (schemaVersion < FirstSupportedSchemaVersion || schemaVersion > LatestSupportedSchemaVersion)
         {
             AddIssue(
                 "$.schema_version",
-                $"Неподдерживаемая версия схемы: {schemaVersion}. Поддерживается версия {SupportedSchemaVersion}.");
+                $"Неподдерживаемая версия схемы: {schemaVersion}. Поддерживаются версии {FirstSupportedSchemaVersion}-{LatestSupportedSchemaVersion}.");
             return null;
         }
 
+        _schemaVersion = schemaVersion.Value;
         var databaseVersion = ReadRequiredString(
             properties, "database_version", "$.database_version", MaxDatabaseVersionLength);
         var updatedAt = ReadRequiredDateTimeOffset(properties, "updated_at", "$.updated_at");
@@ -464,7 +508,8 @@ internal sealed class CompatibilityCatalogJsonParser
 
     private Mod? ParseMod(JsonElement element, string path, int appId)
     {
-        if (!TryReadProperties(element, path, ModFields, out var properties))
+        var allowedFields = _schemaVersion >= 2 ? ModFieldsV2 : ModFields;
+        if (!TryReadProperties(element, path, allowedFields, out var properties))
         {
             return null;
         }
@@ -497,6 +542,10 @@ internal sealed class CompatibilityCatalogJsonParser
         var expectedSha256 = ReadOptionalSha256(properties, "expected_sha256", $"{path}.expected_sha256");
         var features = ParseModFeatures(properties, $"{path}.features", id);
         var versions = ParseModVersions(properties, $"{path}.versions", id);
+        List<ModInstallScenario> installScenarios = _schemaVersion >= 2
+            && properties.TryGetValue("install_scenarios", out var scenariosElement)
+                ? ParseInstallScenarios(scenariosElement, $"{path}.install_scenarios", id, version, versions)
+                : [];
         var compatibilityConfirmed = ReadOptionalBoolean(
             properties, "compatibility_confirmed", $"{path}.compatibility_confirmed");
         var installationVerified = ReadOptionalBoolean(
@@ -578,8 +627,124 @@ internal sealed class CompatibilityCatalogJsonParser
             KnownConflicts = knownConflicts,
             ExpectedSha256 = expectedSha256,
             Features = features,
-            Versions = versions
+            Versions = versions,
+            InstallScenarios = installScenarios
         };
+    }
+
+    private List<ModInstallScenario> ParseInstallScenarios(
+        JsonElement element,
+        string path,
+        string? modId,
+        string? modVersion,
+        IReadOnlyList<ModVersion> versions)
+    {
+        var scenarios = new List<ModInstallScenario>();
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            AddIssue(path, "Ожидается массив сценариев установки.");
+            return scenarios;
+        }
+
+        var knownVersions = new HashSet<string>(StringComparer.Ordinal);
+        if (modVersion is not null)
+        {
+            knownVersions.Add(modVersion);
+        }
+
+        foreach (var version in versions)
+        {
+            knownVersions.Add(version.Version);
+        }
+
+        var index = 0;
+        foreach (var scenarioElement in element.EnumerateArray())
+        {
+            var scenarioPath = $"{path}[{index}]";
+            if (scenarioElement.ValueKind != JsonValueKind.Object)
+            {
+                AddIssue(scenarioPath, "Ожидается JSON-объект сценария установки.");
+                index++;
+                continue;
+            }
+
+            var rawJson = scenarioElement.GetRawText();
+            var scenarioResult = _scenarioValidator.Parse(rawJson);
+            if (!scenarioResult.Succeeded || scenarioResult.Scenario is null)
+            {
+                foreach (var issue in scenarioResult.Issues)
+                {
+                    AddIssue(MapScenarioIssuePath(scenarioPath, issue.Path), issue.Message);
+                }
+
+                index++;
+                continue;
+            }
+
+            var scenario = scenarioResult.Scenario;
+            var bindingValid = true;
+            if (modId is not null && !string.Equals(scenario.ModId, modId, StringComparison.Ordinal))
+            {
+                AddIssue(
+                    $"{scenarioPath}.mod_id",
+                    $"Поле mod_id сценария \"{scenario.ModId}\" не совпадает с id модификации \"{modId}\".");
+                bindingValid = false;
+            }
+
+            if (modVersion is not null && !knownVersions.Contains(scenario.ModVersion))
+            {
+                AddIssue(
+                    $"{scenarioPath}.mod_version",
+                    $"Версия \"{scenario.ModVersion}\" не указана у модификации \"{modId}\" (текущая версия или список versions).");
+                bindingValid = false;
+            }
+
+            if (!_scenarioIds.Add(scenario.ScenarioId))
+            {
+                AddIssue(
+                    $"{scenarioPath}.scenario_id",
+                    $"Идентификатор сценария \"{scenario.ScenarioId}\" уже указан в документе.");
+                bindingValid = false;
+            }
+
+            if (modId is not null && !_scenarioBindings.Add((modId, scenario.ModVersion)))
+            {
+                AddIssue(
+                    $"{scenarioPath}.mod_version",
+                    $"Для модификации \"{modId}\" версия \"{scenario.ModVersion}\" уже имеет сценарий.");
+                bindingValid = false;
+            }
+
+            if (bindingValid && modId is not null)
+            {
+                scenarios.Add(new ModInstallScenario
+                {
+                    ModId = modId,
+                    ModVersion = scenario.ModVersion,
+                    ScenarioId = scenario.ScenarioId,
+                    ScenarioJson = rawJson
+                });
+            }
+
+            index++;
+        }
+
+        return scenarios;
+    }
+
+    private static string MapScenarioIssuePath(string scenarioBasePath, string scenarioIssuePath)
+    {
+        if (string.IsNullOrEmpty(scenarioIssuePath) || scenarioIssuePath == "$")
+        {
+            return scenarioBasePath;
+        }
+
+        if (scenarioIssuePath[0] == '$')
+        {
+            return scenarioBasePath + scenarioIssuePath[1..];
+        }
+
+        return $"{scenarioBasePath}.{scenarioIssuePath}";
     }
 
     private List<ModFeature> ParseModFeatures(

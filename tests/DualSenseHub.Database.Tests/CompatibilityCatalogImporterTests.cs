@@ -1,5 +1,6 @@
 using DualSenseHub.Core.Models;
 using DualSenseHub.Database;
+using DualSenseHub.ModInstaller;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -188,7 +189,7 @@ public sealed class CompatibilityCatalogImporterTests
         await database.InitializeAsync();
         var games = new GameRepository(database.Options);
         await games.UpsertAsync([CreateGame(100, "Game One")]);
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         var result = await importer.ImportAsync(VersionOneJson);
 
@@ -267,7 +268,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
 
         var malformed = await importer.ImportAsync("{ not valid json");
@@ -277,7 +278,7 @@ public sealed class CompatibilityCatalogImporterTests
 
         var unsupportedSchema = await importer.ImportAsync("""
         {
-          "schema_version": 2,
+          "schema_version": 3,
           "database_version": "2.0.0",
           "updated_at": "2026-12-25T11:00:00Z",
           "games": []
@@ -310,7 +311,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
 
         var invalid = await importer.ImportAsync("""
@@ -367,7 +368,7 @@ public sealed class CompatibilityCatalogImporterTests
         await database.InitializeAsync();
         var games = new GameRepository(database.Options);
         await games.UpsertAsync([CreateGame(100, "Game One")]);
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
 
         var result = await importer.ImportAsync(VersionTwoJson);
@@ -417,7 +418,7 @@ public sealed class CompatibilityCatalogImporterTests
         await database.InitializeAsync();
         var games = new GameRepository(database.Options);
         await games.UpsertAsync([CreateGame(100, "Game One")]);
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
 
         var result = await importer.ImportAsync("""
@@ -445,7 +446,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
 
         var duplicate = await importer.ImportAsync("""
@@ -472,7 +473,7 @@ public sealed class CompatibilityCatalogImporterTests
         await database.InitializeAsync();
         var games = new GameRepository(database.Options);
         await games.UpsertAsync([CreateGame(100, "Game One")]);
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
 
@@ -520,7 +521,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
 
@@ -543,7 +544,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
 
         await using (var db = new HubDbContext(database.Options))
@@ -587,7 +588,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
@@ -629,7 +630,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
         Assert.Equal("1.0.0", (await importer.RollbackToPreviousVersionAsync()).DatabaseVersion);
@@ -675,7 +676,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
 
         var stale = await importer.ImportAsync("""
@@ -703,7 +704,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         var unicodeEscape = ((char)92) + "uD800";
         var json = $$"""
         {
@@ -747,7 +748,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         var unicodeEscape = ((char)92) + "uD800";
         var json = $$"""
         {
@@ -771,7 +772,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         var dateOnly = await importer.ImportAsync("""
         {
@@ -809,7 +810,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         var result = await importer.ImportAsync("""
         {
@@ -876,7 +877,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         var jsonUrl = badUrl.Replace("\n", "\\n", StringComparison.Ordinal);
 
         var result = await importer.ImportAsync($$"""
@@ -939,7 +940,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         var result = await importer.ImportAsync("""
         {
@@ -982,7 +983,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         var result = await importer.ImportAsync("""
         {
@@ -1041,7 +1042,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
 
@@ -1054,7 +1055,7 @@ public sealed class CompatibilityCatalogImporterTests
         var busyOptions = new DbContextOptionsBuilder<HubDbContext>()
             .UseSqlite(busyConnectionString)
             .Options;
-        var busyImporter = new CompatibilityCatalogImporter(busyOptions);
+        var busyImporter = new CompatibilityCatalogImporter(busyOptions, new InstallScenarioValidator());
 
         await using var lockConnection = new SqliteConnection(busyConnectionString);
         await lockConnection.OpenAsync();
@@ -1096,7 +1097,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         Assert.True((await importer.ImportAsync(VersionOneJson)).Succeeded);
         Assert.True((await importer.ImportAsync(VersionTwoJson)).Succeeded);
 
@@ -1133,7 +1134,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         var entryWithoutConfirmation = await importer.ImportAsync("""
         {
@@ -1261,7 +1262,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
 
         Assert.True((await importer.ImportAsync("""
         {
@@ -1346,7 +1347,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         const string timestampedJson = """
         {
           "schema_version": 1,
@@ -1416,7 +1417,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         var loneSurrogate = ((char)0xD800).ToString();
         var json = $$"""
         {
@@ -1445,7 +1446,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         const string sharedUpdatedAt = "2026-12-24T10:00:00Z";
         var x = VersionOneJson;
         var a = VersionTwoJson.Replace(
@@ -1506,7 +1507,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         const string legacyJson = """
         {
           "schema_version": 1,
@@ -1611,7 +1612,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         const string legacyTimeOnlyJson = """
         {
           "schema_version": 1,
@@ -1658,7 +1659,7 @@ public sealed class CompatibilityCatalogImporterTests
     {
         using var database = new TestDatabase();
         await database.InitializeAsync();
-        var importer = new CompatibilityCatalogImporter(database.Options);
+        var importer = new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
         const string legacyDateOnlyJson = """
         {
           "schema_version": 1,

@@ -297,6 +297,33 @@ namespace DualSenseHub.Database.Migrations
                     b.ToTable("ModFeatures", (string)null);
                 });
 
+            modelBuilder.Entity("DualSenseHub.Core.Models.ModInstallScenario", b =>
+                {
+                    b.Property<string>("ModId")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ModVersion")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ScenarioId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ScenarioJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("ModId", "ModVersion");
+
+                    b.HasIndex("ScenarioId")
+                        .IsUnique();
+
+                    b.ToTable("ModInstallScenarios", (string)null);
+                });
+
             modelBuilder.Entity("DualSenseHub.Core.Models.ModVersion", b =>
                 {
                     b.Property<int>("Id")
@@ -403,6 +430,15 @@ namespace DualSenseHub.Database.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("DualSenseHub.Core.Models.ModInstallScenario", b =>
+                {
+                    b.HasOne("DualSenseHub.Core.Models.Mod", null)
+                        .WithMany("InstallScenarios")
+                        .HasForeignKey("ModId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DualSenseHub.Core.Models.ModVersion", b =>
                 {
                     b.HasOne("DualSenseHub.Core.Models.Mod", null)
@@ -433,6 +469,8 @@ namespace DualSenseHub.Database.Migrations
             modelBuilder.Entity("DualSenseHub.Core.Models.Mod", b =>
                 {
                     b.Navigation("Features");
+
+                    b.Navigation("InstallScenarios");
 
                     b.Navigation("Versions");
                 });

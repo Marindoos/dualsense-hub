@@ -1069,6 +1069,56 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void ImportCatalog_RejectsOversizedFileBeforeReadingContentAndDoesNotCallImporter()
+    {
+        RunOnSta(() =>
+        {
+            var tempFile = Path.Combine(
+                Path.GetTempPath(),
+                $"dualsensehub-ui-test-{Guid.NewGuid():N}.json");
+            try
+            {
+                using (var stream = File.Create(tempFile))
+                {
+                    stream.SetLength(CompatibilityCatalogContract.MaxImportDocumentBytes + 1);
+                }
+
+                var importer = new FakeCatalogImporter();
+                var logSink = new CapturedLogSink();
+                using var logger = new LoggerConfiguration().WriteTo.Sink(logSink).CreateLogger();
+                var viewModel = CreateViewModel(
+                    new FakeScanner([]),
+                    new FakeGameRepository([]),
+                    new FakeCompatibilityRepository(),
+                    logger,
+                    importer,
+                    new FakeFilePicker(tempFile));
+
+                viewModel.ImportCatalogCommand.Execute(null);
+                viewModel.ImportTask.GetAwaiter().GetResult();
+
+                Assert.Empty(importer.ImportedJson);
+                Assert.Contains("Импорт не выполнен", viewModel.ImportStatus);
+                Assert.Contains("$ —", viewModel.ImportStatus);
+                Assert.Contains("16 МиБ", viewModel.ImportStatus);
+                Assert.Contains(
+                    CompatibilityCatalogContract.MaxImportDocumentBytes.ToString(),
+                    viewModel.ImportStatus,
+                    StringComparison.Ordinal);
+                Assert.True(viewModel.ImportCatalogCommand.CanExecute(null));
+                Assert.Contains(
+                    logSink.Events,
+                    logEvent => logEvent.Level == LogEventLevel.Warning
+                        && logEvent.RenderMessage().Contains(tempFile, StringComparison.Ordinal));
+            }
+            finally
+            {
+                File.Delete(tempFile);
+            }
+        });
+    }
+
+    [Fact]
     public void ImportCatalog_OperationalFailureWithLockedDatabaseShowsGenericStatusAndLogsTechnicalReason()
     {
         RunOnSta(() =>

@@ -263,6 +263,26 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         ImportStatus = $"Импорт локального каталога из «{Path.GetFileName(filePath)}»…";
         try
         {
+            var fileSize = new FileInfo(filePath).Length;
+            if (fileSize > CompatibilityCatalogContract.MaxImportDocumentBytes)
+            {
+                _logger.Warning(
+                    "Compatibility catalog import from {FilePath} was rejected: file size {FileSize} bytes exceeds limit {LimitBytes} bytes",
+                    filePath,
+                    fileSize,
+                    CompatibilityCatalogContract.MaxImportDocumentBytes);
+                ImportStatus = FormatImportFailure(new CompatibilityImportResult(
+                    false,
+                    null,
+                    0,
+                    [
+                        new CompatibilityValidationIssue(
+                            "$",
+                            $"Размер файла каталога превышает 16 МиБ ({CompatibilityCatalogContract.MaxImportDocumentBytes} байт).")
+                    ]));
+                return;
+            }
+
             var json = await File.ReadAllTextAsync(filePath);
             var result = await Task.Run(() => _catalogImporter.ImportAsync(json));
             if (!result.Succeeded)

@@ -66,6 +66,7 @@ public sealed class Mod
     public string? ExpectedSha256 { get; set; }
     public List<ModFeature> Features { get; set; } = [];
     public List<ModVersion> Versions { get; set; } = [];
+    public List<ModInstallScenario> InstallScenarios { get; set; } = [];
 
     public bool? GetFeatureValue(DualSenseFeature feature)
     {
@@ -90,6 +91,18 @@ public sealed class ModVersion
     public string? SupportedGameVersions { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }
     public string? ExpectedSha256 { get; set; }
+}
+
+/// <summary>
+/// Raw validated install scenario stored in the local catalog and bound to the exact mod id and version.
+/// <see cref="ScenarioJson"/> is revalidated whenever it is loaded and is never used as executable code.
+/// </summary>
+public sealed class ModInstallScenario
+{
+    public required string ModId { get; set; }
+    public required string ModVersion { get; set; }
+    public required string ScenarioId { get; set; }
+    public required string ScenarioJson { get; set; }
 }
 
 public sealed class CatalogVersion

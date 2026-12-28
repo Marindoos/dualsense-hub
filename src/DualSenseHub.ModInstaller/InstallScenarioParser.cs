@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using DualSenseHub.Core.Models;
 
@@ -22,6 +23,15 @@ public static class InstallScenarioParser
     public static InstallScenarioParseResult Parse(string? json)
     {
         var issues = new List<InstallScenarioValidationIssue>();
+        if (!string.IsNullOrEmpty(json)
+            && Encoding.UTF8.GetByteCount(json) > InstallScenarioContract.MaxDocumentBytes)
+        {
+            issues.Add(new InstallScenarioValidationIssue(
+                "$",
+                $"Размер JSON-документа превышает 1 МиБ ({InstallScenarioContract.MaxDocumentBytes} байт)."));
+            return new InstallScenarioParseResult(false, null, issues);
+        }
+
         InstallScenario? scenario;
         try
         {

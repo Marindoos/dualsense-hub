@@ -13,6 +13,7 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<Mod> Mods => Set<Mod>();
     public DbSet<ModFeature> ModFeatures => Set<ModFeature>();
     public DbSet<ModVersion> ModVersions => Set<ModVersion>();
+    public DbSet<ModInstallScenario> ModInstallScenarios => Set<ModInstallScenario>();
     public DbSet<CatalogVersion> CatalogVersions => Set<CatalogVersion>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -101,6 +102,10 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
                 .WithOne()
                 .HasForeignKey(version => version.ModId)
                 .OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(mod => mod.InstallScenarios)
+                .WithOne()
+                .HasForeignKey(scenario => scenario.ModId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<ModFeature>(entity =>
@@ -122,6 +127,17 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
             entity.Property(version => version.DownloadUrl).HasMaxLength(2048);
             entity.Property(version => version.SupportedGameVersions).HasMaxLength(512);
             entity.Property(version => version.ExpectedSha256).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<ModInstallScenario>(entity =>
+        {
+            entity.ToTable("ModInstallScenarios");
+            entity.HasKey(scenario => new { scenario.ModId, scenario.ModVersion });
+            entity.HasIndex(scenario => scenario.ScenarioId).IsUnique();
+            entity.Property(scenario => scenario.ModId).HasMaxLength(128);
+            entity.Property(scenario => scenario.ModVersion).IsRequired().HasMaxLength(128);
+            entity.Property(scenario => scenario.ScenarioId).IsRequired().HasMaxLength(128);
+            entity.Property(scenario => scenario.ScenarioJson).IsRequired();
         });
 
         modelBuilder.Entity<CatalogVersion>(entity =>

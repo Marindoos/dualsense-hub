@@ -7,14 +7,19 @@ using Microsoft.EntityFrameworkCore.Storage;
 
 namespace DualSenseHub.Database;
 
-public sealed class CompatibilityCatalogImporter(DbContextOptions<HubDbContext> options) : ICompatibilityCatalogImporter
+public sealed class CompatibilityCatalogImporter(
+    DbContextOptions<HubDbContext> options,
+    IInstallScenarioValidator scenarioValidator) : ICompatibilityCatalogImporter
 {
+    private readonly IInstallScenarioValidator _scenarioValidator =
+        scenarioValidator ?? throw new ArgumentNullException(nameof(scenarioValidator));
+
     public async Task<CompatibilityImportResult> ImportAsync(
         string json,
         CancellationToken cancellationToken = default)
     {
         var issues = new List<CompatibilityValidationIssue>();
-        var parsed = CompatibilityCatalogJsonParser.Parse(json, issues);
+        var parsed = CompatibilityCatalogJsonParser.Parse(json, _scenarioValidator, issues);
         if (parsed is null)
         {
             return new CompatibilityImportResult(false, null, 0, issues);
@@ -213,8 +218,13 @@ public sealed class CompatibilityCatalogImporter(DbContextOptions<HubDbContext> 
                 return Failure("$.content_hash", "Целостность сохранённой версии каталога не подтверждена.");
             }
 
+            // Integrity is verified before parsing; stored payloads bypass the new-import size limit
+            // so catalogs accepted by earlier app versions remain restorable.
             var issues = new List<CompatibilityValidationIssue>();
-            var parsed = CompatibilityCatalogJsonParser.ParseStoredPayload(target.PayloadJson, issues);
+            var parsed = CompatibilityCatalogJsonParser.ParseStoredPayload(
+                target.PayloadJson,
+                _scenarioValidator,
+                issues);
             if (parsed is null)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
@@ -360,6 +370,7 @@ public sealed class CompatibilityCatalogImporter(DbContextOptions<HubDbContext> 
         IReadOnlyList<CompatibilityEntry> entries,
         CancellationToken cancellationToken)
     {
+        await db.ModInstallScenarios.ExecuteDeleteAsync(cancellationToken);
         await db.ModVersions.ExecuteDeleteAsync(cancellationToken);
         await db.ModFeatures.ExecuteDeleteAsync(cancellationToken);
         await db.Mods.ExecuteDeleteAsync(cancellationToken);

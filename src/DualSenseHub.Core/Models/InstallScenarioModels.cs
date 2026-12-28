@@ -12,6 +12,7 @@ public static class InstallScenarioContract
     public const int MaxIdentifierLength = 128;
     public const int MaxModIdLength = 128;
     public const int MaxModVersionLength = 128;
+    public const int MaxDocumentBytes = 1024 * 1024;
 
     public const string CopyFileOperation = "copy_file";
     public const string DeleteFileOperation = "delete_file";
@@ -75,3 +76,19 @@ public sealed record InstallScenarioParseResult(
     bool Succeeded,
     InstallScenario? Scenario,
     IReadOnlyList<InstallScenarioValidationIssue> Issues);
+
+public enum InstallScenarioLookupStatus
+{
+    Found,
+    NotFound,
+    Invalid
+}
+
+/// <summary>
+/// Result of loading a controlled install scenario from the local application catalog.
+/// The scenario is always revalidated and tied to the exact mod id and mod version requested.
+/// </summary>
+public sealed record InstallScenarioLookupResult(
+    InstallScenarioLookupStatus Status,
+    InstallScenario? Scenario,
+    IReadOnlyList<CompatibilityValidationIssue> Issues);

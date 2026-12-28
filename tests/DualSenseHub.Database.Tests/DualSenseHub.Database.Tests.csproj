@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\DualSenseHub.Database\DualSenseHub.Database.csproj" />
     <ProjectReference Include="..\..\src\DualSenseHub.Core\DualSenseHub.Core.csproj" />
+    <ProjectReference Include="..\..\src\DualSenseHub.ModInstaller\DualSenseHub.ModInstaller.csproj" />
   </ItemGroup>
 
 </Project>

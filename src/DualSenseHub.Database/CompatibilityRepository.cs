@@ -63,7 +63,7 @@ public sealed class CompatibilityRepository(DbContextOptions<HubDbContext> optio
         return result;
     }
 
-    private static async Task<IDbContextTransaction> BeginDeferredReadTransactionAsync(
+    internal static async Task<IDbContextTransaction> BeginDeferredReadTransactionAsync(
         HubDbContext db,
         CancellationToken cancellationToken)
     {
