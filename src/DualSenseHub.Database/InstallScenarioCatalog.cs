@@ -7,7 +7,8 @@ namespace DualSenseHub.Database;
 /// <summary>
 /// Reads controlled install scenarios from the local application catalog only.
 /// Every read is bound to the exact mod id and mod version and revalidates both the stored scenario JSON
-/// and its binding before returning it.
+/// and its binding before returning it. The install target snapshot also returns the exact version's
+/// trust status, download URL, and expected SHA-256 from the same deferred read transaction.
 /// </summary>
 public sealed class InstallScenarioCatalog(
     DbContextOptions<HubDbContext> options,
@@ -17,6 +18,31 @@ public sealed class InstallScenarioCatalog(
         scenarioValidator ?? throw new ArgumentNullException(nameof(scenarioValidator));
 
     public async Task<InstallScenarioLookupResult> GetInstallScenarioAsync(
+        string modId,
+        string modVersion,
+        CancellationToken cancellationToken = default)
+    {
+        var target = await GetInstallTargetAsync(modId, modVersion, cancellationToken);
+        return target.Status switch
+        {
+            InstallScenarioLookupStatus.Found when target.Scenario is not null =>
+                new InstallScenarioLookupResult(
+                    InstallScenarioLookupStatus.Found,
+                    target.Scenario,
+                    []),
+            InstallScenarioLookupStatus.NotFound =>
+                new InstallScenarioLookupResult(
+                    InstallScenarioLookupStatus.NotFound,
+                    null,
+                    []),
+            _ => new InstallScenarioLookupResult(
+                InstallScenarioLookupStatus.Invalid,
+                null,
+                target.Issues)
+        };
+    }
+
+    public async Task<InstallTargetLookupResult> GetInstallTargetAsync(
         string modId,
         string modVersion,
         CancellationToken cancellationToken = default)
@@ -55,7 +81,16 @@ public sealed class InstallScenarioCatalog(
         if (stored is null)
         {
             await transaction.CommitAsync(cancellationToken);
-            return new InstallScenarioLookupResult(InstallScenarioLookupStatus.NotFound, null, []);
+            return new InstallTargetLookupResult(
+                InstallScenarioLookupStatus.NotFound,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                []);
         }
 
         var issues = new List<CompatibilityValidationIssue>();
@@ -77,19 +112,24 @@ public sealed class InstallScenarioCatalog(
             .AsNoTracking()
             .Include(item => item.Versions)
             .SingleOrDefaultAsync(item => item.Id == normalizedModId, cancellationToken);
+        ModVersion? exactVersion = null;
         if (mod is null)
         {
             issues.Add(new CompatibilityValidationIssue(
                 "$.mod_id",
                 $"Модификация \"{normalizedModId}\" отсутствует в текущем каталоге."));
         }
-        else if (!string.Equals(mod.Version, normalizedModVersion, StringComparison.Ordinal)
-                 && !mod.Versions.Any(version =>
-                     string.Equals(version.Version, normalizedModVersion, StringComparison.Ordinal)))
+        else
         {
-            issues.Add(new CompatibilityValidationIssue(
-                "$.mod_version",
-                $"Версия \"{normalizedModVersion}\" модификации \"{normalizedModId}\" отсутствует в текущем каталоге."));
+            exactVersion = mod.Versions.FirstOrDefault(version =>
+                string.Equals(version.Version, normalizedModVersion, StringComparison.Ordinal));
+            if (!string.Equals(mod.Version, normalizedModVersion, StringComparison.Ordinal)
+                && exactVersion is null)
+            {
+                issues.Add(new CompatibilityValidationIssue(
+                    "$.mod_version",
+                    $"Версия \"{normalizedModVersion}\" модификации \"{normalizedModId}\" отсутствует в текущем каталоге."));
+            }
         }
 
         var parseResult = _scenarioValidator.Parse(stored.ScenarioJson);
@@ -127,16 +167,54 @@ public sealed class InstallScenarioCatalog(
             }
         }
 
+        string? downloadUrl = null;
+        string? expectedSha256 = null;
+        if (mod is not null && issues.Count == 0)
+        {
+            if (string.Equals(mod.Version, normalizedModVersion, StringComparison.Ordinal))
+            {
+                downloadUrl = NormalizeMetadataValue(mod.DownloadUrl)
+                    ?? NormalizeMetadataValue(exactVersion?.DownloadUrl);
+                expectedSha256 = NormalizeMetadataValue(mod.ExpectedSha256)
+                    ?? NormalizeMetadataValue(exactVersion?.ExpectedSha256);
+            }
+            else if (exactVersion is not null)
+            {
+                downloadUrl = NormalizeMetadataValue(exactVersion.DownloadUrl);
+                expectedSha256 = NormalizeMetadataValue(exactVersion.ExpectedSha256);
+            }
+        }
+
         await transaction.CommitAsync(cancellationToken);
         if (issues.Count > 0)
         {
-            return new InstallScenarioLookupResult(InstallScenarioLookupStatus.Invalid, null, issues);
+            return new InstallTargetLookupResult(
+                InstallScenarioLookupStatus.Invalid,
+                normalizedModId,
+                normalizedModVersion,
+                mod?.Name,
+                mod?.TrustStatus,
+                null,
+                null,
+                null,
+                issues);
         }
 
-        return new InstallScenarioLookupResult(
+        return new InstallTargetLookupResult(
             InstallScenarioLookupStatus.Found,
+            normalizedModId,
+            normalizedModVersion,
+            mod!.Name,
+            mod.TrustStatus,
+            downloadUrl,
+            expectedSha256,
             parseResult.Scenario,
             []);
+    }
+
+    private static string? NormalizeMetadataValue(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
     private static bool TryNormalizeRequestedValue(string? value, int maxLength, out string normalized)
@@ -151,10 +229,16 @@ public sealed class InstallScenarioCatalog(
         return normalized.Length > 0 && normalized.Length <= maxLength;
     }
 
-    private static InstallScenarioLookupResult Invalid(string path, string message)
+    private static InstallTargetLookupResult Invalid(string path, string message)
     {
-        return new InstallScenarioLookupResult(
+        return new InstallTargetLookupResult(
             InstallScenarioLookupStatus.Invalid,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
             null,
             [new CompatibilityValidationIssue(path, message)]);
     }

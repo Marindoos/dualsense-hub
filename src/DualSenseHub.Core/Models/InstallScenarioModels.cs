@@ -92,3 +92,21 @@ public sealed record InstallScenarioLookupResult(
     InstallScenarioLookupStatus Status,
     InstallScenario? Scenario,
     IReadOnlyList<CompatibilityValidationIssue> Issues);
+
+/// <summary>
+/// Coherent snapshot of an install target read from one local catalog transaction:
+/// exact mod version metadata, trust status, download URL, expected SHA-256, and revalidated scenario.
+/// <see cref="DownloadUrl"/> is never derived from the mod page <c>SourceUrl</c>.
+/// For the current mod version, missing top-level download/hash values may fall back to a matching
+/// <c>versions</c> entry; for a historical version only that exact <c>versions</c> entry is used.
+/// </summary>
+public sealed record InstallTargetLookupResult(
+    InstallScenarioLookupStatus Status,
+    string? ModId,
+    string? ModVersion,
+    string? ModName,
+    CompatibilityTrustStatus? TrustStatus,
+    string? DownloadUrl,
+    string? ExpectedSha256,
+    InstallScenario? Scenario,
+    IReadOnlyList<CompatibilityValidationIssue> Issues);

@@ -9,4 +9,9 @@
   <ItemGroup>
     <ProjectReference Include="..\DualSenseHub.Core\DualSenseHub.Core.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DualSenseHub.ModInstaller.Tests" />
+    <InternalsVisibleTo Include="DualSenseHub.Database.Tests" />
+  </ItemGroup>
 </Project>

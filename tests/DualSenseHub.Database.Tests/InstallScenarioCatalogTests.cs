@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using DualSenseHub.Core.Models;
@@ -793,6 +795,223 @@ public sealed class InstallScenarioCatalogTests
         }
     }
 
+    [Fact]
+    public async Task GetInstallTargetAsync_ReturnsCoherentSnapshotForExactVersion()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = CreateImporter(database);
+        var topLevelHash = ComputeSha256("top-level-current");
+        var currentVersionHash = ComputeSha256("version-current");
+        var historicalVersionHash = ComputeSha256("version-historical");
+        var versionsJson = $$"""
+            [
+              {
+                "version": "1.2.0",
+                "download_url": "https://example.test/versions/1.2.0.zip",
+                "expected_sha256": "{{currentVersionHash}}"
+              },
+              {
+                "version": "1.1.0",
+                "download_url": "https://example.test/versions/1.1.0.zip",
+                "expected_sha256": "{{historicalVersionHash}}"
+              }
+            ]
+            """;
+        var scenariosJson = "[" + ScenarioJson() + ","
+            + ScenarioJson(scenarioId: "game-one-mod-1.1.0", modVersion: "1.1.0") + "]";
+        var extraModProperties = $$"""
+            ,
+            "download_url": "https://example.test/top/1.2.0.zip",
+            "expected_sha256": "{{topLevelHash}}"
+            """;
+        var imported = await importer.ImportAsync(BuildV2Catalog(
+            trustStatus: "unverified",
+            versionsJson: versionsJson,
+            scenariosJson: scenariosJson,
+            extraModProperties: extraModProperties));
+        Assert.True(imported.Succeeded, FormatIssues(imported.Issues));
+
+        var scenarioCatalog = CreateScenarioCatalog(database);
+        var current = await scenarioCatalog.GetInstallTargetAsync("game-one-mod", "1.2.0");
+        var historical = await scenarioCatalog.GetInstallTargetAsync("game-one-mod", "1.1.0");
+
+        Assert.Equal(InstallScenarioLookupStatus.Found, current.Status);
+        Assert.Empty(current.Issues);
+        Assert.Equal("game-one-mod", current.ModId);
+        Assert.Equal("1.2.0", current.ModVersion);
+        Assert.Equal("Game One Mod", current.ModName);
+        Assert.Equal(CompatibilityTrustStatus.Unverified, current.TrustStatus);
+        Assert.Equal("https://example.test/top/1.2.0.zip", current.DownloadUrl);
+        Assert.Equal(topLevelHash, current.ExpectedSha256);
+        Assert.NotNull(current.Scenario);
+        Assert.Equal("game-one-mod-1.2.0", current.Scenario.ScenarioId);
+        Assert.Equal("1.2.0", current.Scenario.ModVersion);
+
+        Assert.Equal(InstallScenarioLookupStatus.Found, historical.Status);
+        Assert.Empty(historical.Issues);
+        Assert.Equal(CompatibilityTrustStatus.Unverified, historical.TrustStatus);
+        Assert.Equal("https://example.test/versions/1.1.0.zip", historical.DownloadUrl);
+        Assert.Equal(historicalVersionHash, historical.ExpectedSha256);
+        Assert.NotNull(historical.Scenario);
+        Assert.Equal("game-one-mod-1.1.0", historical.Scenario.ScenarioId);
+        Assert.Equal("1.1.0", historical.Scenario.ModVersion);
+    }
+
+    [Fact]
+    public async Task GetInstallTargetAsync_FallsBackToMatchingVersionMetadataAndNeverUsesSourceUrl()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = CreateImporter(database);
+        var currentVersionHash = ComputeSha256("version-current");
+        var versionsJson = $$"""
+            [
+              {
+                "version": "1.2.0",
+                "download_url": "https://example.test/versions/1.2.0.zip",
+                "expected_sha256": "{{currentVersionHash}}"
+              },
+              { "version": "1.1.0" }
+            ]
+            """;
+        Assert.True((await importer.ImportAsync(BuildV2Catalog(versionsJson: versionsJson))).Succeeded);
+
+        var scenarioCatalog = CreateScenarioCatalog(database);
+        var target = await scenarioCatalog.GetInstallTargetAsync("game-one-mod", "1.2.0");
+
+        Assert.Equal(InstallScenarioLookupStatus.Found, target.Status);
+        Assert.Equal("https://example.test/versions/1.2.0.zip", target.DownloadUrl);
+        Assert.NotEqual("https://example.test/mod", target.DownloadUrl);
+        Assert.Equal(currentVersionHash, target.ExpectedSha256);
+        Assert.NotNull(target.Scenario);
+    }
+
+    [Fact]
+    public async Task GetInstallTargetAsync_WithoutDownloadMetadata_ReturnsNullInsteadOfSourceUrl()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = CreateImporter(database);
+        Assert.True((await importer.ImportAsync(BuildV2Catalog())).Succeeded);
+
+        var scenarioCatalog = CreateScenarioCatalog(database);
+        var target = await scenarioCatalog.GetInstallTargetAsync("game-one-mod", "1.2.0");
+
+        Assert.Equal(InstallScenarioLookupStatus.Found, target.Status);
+        Assert.Equal(CompatibilityTrustStatus.Known, target.TrustStatus);
+        Assert.Null(target.DownloadUrl);
+        Assert.Null(target.ExpectedSha256);
+        Assert.NotNull(target.Scenario);
+        Assert.Equal("game-one-mod-1.2.0", target.Scenario.ScenarioId);
+    }
+
+    [Fact]
+    public async Task GetInstallTargetAsync_MissingScenarioForExactVersion_ReturnsNotFoundWithoutDownloadMetadata()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = CreateImporter(database);
+        var extraModProperties = $$"""
+            ,
+            "download_url": "https://example.test/archive.zip",
+            "expected_sha256": "{{ComputeSha256("archive")}}"
+            """;
+        Assert.True((await importer.ImportAsync(BuildV2Catalog(
+            includeScenarios: false,
+            extraModProperties: extraModProperties))).Succeeded);
+
+        var scenarioCatalog = CreateScenarioCatalog(database);
+        var target = await scenarioCatalog.GetInstallTargetAsync("game-one-mod", "1.2.0");
+
+        Assert.Equal(InstallScenarioLookupStatus.NotFound, target.Status);
+        Assert.Null(target.ModId);
+        Assert.Null(target.ModVersion);
+        Assert.Null(target.ModName);
+        Assert.Null(target.TrustStatus);
+        Assert.Null(target.DownloadUrl);
+        Assert.Null(target.ExpectedSha256);
+        Assert.Null(target.Scenario);
+        Assert.Empty(target.Issues);
+    }
+
+    [Fact]
+    public async Task GetInstallTargetAsync_InvalidStoredScenario_ReturnsInvalidWithoutDownloadMetadata()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = CreateImporter(database);
+        var extraModProperties = $$"""
+            ,
+            "download_url": "https://example.test/archive.zip",
+            "expected_sha256": "{{ComputeSha256("archive")}}"
+            """;
+        Assert.True((await importer.ImportAsync(BuildV2Catalog(
+            extraModProperties: extraModProperties))).Succeeded);
+
+        await using (var db = new HubDbContext(database.Options))
+        {
+            var stored = await db.ModInstallScenarios.SingleAsync();
+            stored.ScenarioJson = stored.ScenarioJson.Replace(
+                "\"operation\": \"copy_file\"",
+                "\"operation\": \"execute\"",
+                StringComparison.Ordinal);
+            await db.SaveChangesAsync();
+        }
+
+        var scenarioCatalog = CreateScenarioCatalog(database);
+        var target = await scenarioCatalog.GetInstallTargetAsync("game-one-mod", "1.2.0");
+
+        Assert.Equal(InstallScenarioLookupStatus.Invalid, target.Status);
+        Assert.Null(target.Scenario);
+        Assert.Null(target.DownloadUrl);
+        Assert.Null(target.ExpectedSha256);
+        Assert.Contains(target.Issues, issue => issue.Path == "$.actions[0].operation");
+    }
+
+    [Fact]
+    public async Task ModArchiveDownloadService_UsesDatabaseSnapshotAndNotSourceUrl()
+    {
+        using var database = new TestDatabase();
+        await database.InitializeAsync();
+        var importer = CreateImporter(database);
+        var archiveBytes = CreateZipArchive("payload/dinput8.dll", "library bytes");
+        var expectedSha256 = Convert.ToHexString(SHA256.HashData(archiveBytes)).ToLowerInvariant();
+        const string downloadUrl = "https://example.test/releases/game-one-mod-1.2.0.zip";
+        var extraModProperties = $$"""
+            ,
+            "download_url": "{{downloadUrl}}",
+            "expected_sha256": "{{expectedSha256}}"
+            """;
+        Assert.True((await importer.ImportAsync(BuildV2Catalog(
+            trustStatus: "unverified",
+            extraModProperties: extraModProperties))).Succeeded);
+
+        var scenarioCatalog = CreateScenarioCatalog(database);
+        var temporaryRoot = Path.Combine(
+            Path.GetDirectoryName(database.DatabasePath)!,
+            "downloads");
+        var handler = new StubArchiveHttpHandler(archiveBytes);
+        using var client = new HttpClient(handler);
+        var service = new ModArchiveDownloadService(
+            scenarioCatalog,
+            client,
+            new ModArchiveDownloadOptions { TemporaryRoot = temporaryRoot });
+
+        var result = await service.DownloadAndValidateAsync("game-one-mod", "1.2.0");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(new Uri(downloadUrl), handler.LastRequestUri);
+        Assert.NotEqual(new Uri("https://example.test/mod"), handler.LastRequestUri);
+        Assert.Equal(CompatibilityTrustStatus.Unverified, result.TrustStatus);
+        Assert.NotNull(result.Scenario);
+        Assert.Equal("game-one-mod-1.2.0", result.Scenario.ScenarioId);
+        Assert.Equal(expectedSha256, result.ExpectedSha256);
+        Assert.Equal(expectedSha256, result.ComputedSha256);
+        Assert.True(result.IsSha256Verified);
+        Assert.True(File.Exists(result.ArchivePath));
+    }
+
     private static CompatibilityCatalogImporter CreateImporter(TestDatabase database)
     {
         return new CompatibilityCatalogImporter(database.Options, new InstallScenarioValidator());
@@ -898,6 +1117,7 @@ public sealed class InstallScenarioCatalogTests
         string updatedAt = "2026-12-25T11:00:00Z",
         string modId = "game-one-mod",
         string modVersion = "1.2.0",
+        string trustStatus = "known",
         string versionsJson = """[{"version":"1.2.0"},{"version":"1.1.0"}]""",
         bool includeScenarios = true,
         string? scenariosJson = null,
@@ -940,7 +1160,7 @@ public sealed class InstallScenarioCatalogTests
                       "category": "native_mod",
                       "source_url": "https://example.test/mod",
                       "version": "{{modVersion}}",
-                      "trust_status": "known",
+                      "trust_status": "{{trustStatus}}",
                       "features": {}{{versionsProperty}}{{scenariosProperty}}{{extraModProperties}}
                     }
                   ]
@@ -1021,5 +1241,36 @@ public sealed class InstallScenarioCatalogTests
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(content));
         return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static byte[] CreateZipArchive(string entryName, string content)
+    {
+        using var stream = new MemoryStream();
+        using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var entry = archive.CreateEntry(entryName, CompressionLevel.Optimal);
+            using var entryStream = entry.Open();
+            entryStream.Write(Encoding.UTF8.GetBytes(content));
+        }
+
+        return stream.ToArray();
+    }
+
+    private sealed class StubArchiveHttpHandler(byte[] content) : HttpMessageHandler
+    {
+        public Uri? LastRequestUri { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LastRequestUri = request.RequestUri;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(content),
+                RequestMessage = request
+            });
+        }
     }
 }
