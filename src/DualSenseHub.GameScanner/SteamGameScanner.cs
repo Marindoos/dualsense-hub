@@ -194,7 +194,7 @@ public sealed class SteamGameScanner(ISteamInstallLocator installLocator) : IGam
                     SteamAppId = appId,
                     Name = name,
                     InstallPath = installPath,
-                    InstalledVersion = GetString(app, "buildid"),
+                    InstalledVersion = GameVersionFormat.FormatSteamBuildId(GetString(app, "buildid")),
                     DiscoverySource = "Steam",
                     LastScannedAt = DateTimeOffset.UtcNow,
                     IsInstalled = true

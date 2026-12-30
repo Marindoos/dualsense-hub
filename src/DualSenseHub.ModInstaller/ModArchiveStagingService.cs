@@ -212,7 +212,7 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                     {
                         return Failure(
                             ModArchiveStagingStatus.StorageError,
-                            "Временный каталог staging или один из его предков является ссылкой или точкой повторной обработки.");
+                            BuildReparsePointFailureMessage(_temporaryRoot, unsafeTemporaryRoot));
                     }
 
                     Directory.CreateDirectory(_temporaryRoot);
@@ -220,7 +220,7 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                     {
                         return Failure(
                             ModArchiveStagingStatus.StorageError,
-                            "Временный каталог staging не является обычной папкой.");
+                            BuildNotRegularDirectoryMessage(_temporaryRoot));
                     }
 
                     stagingDirectory = Path.Combine(_temporaryRoot, Guid.NewGuid().ToString("N"));
@@ -229,7 +229,7 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                     {
                         return Failure(
                             ModArchiveStagingStatus.StorageError,
-                            "Созданная временная staging-папка не является обычной папкой.");
+                            BuildNotRegularDirectoryMessage(stagingDirectory));
                     }
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -241,7 +241,7 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
 
                 var stagingRootFull = Path.GetFullPath(stagingDirectory);
                 var extracted = new List<StagedArchiveFile>();
-                var stagedByArchivePath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var stagedByArchivePath = new Dictionary<string, StagedArtifact>(StringComparer.OrdinalIgnoreCase);
                 long totalStagedBytes = 0;
                 foreach (var item in pending)
                 {
@@ -253,7 +253,9 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                             item.ActionId,
                             item.SourcePath,
                             item.TargetPath,
-                            alreadyStaged));
+                            alreadyStaged.RelativePath,
+                            alreadyStaged.SizeBytes,
+                            alreadyStaged.Sha256));
                         continue;
                     }
 
@@ -321,12 +323,18 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                     }
 
                     totalStagedBytes += extraction.BytesWritten;
-                    stagedByArchivePath.Add(item.Entry.NormalizedPath, validatedRelative);
+                    var artifact = new StagedArtifact(
+                        validatedRelative,
+                        extraction.BytesWritten,
+                        extraction.Sha256!);
+                    stagedByArchivePath.Add(item.Entry.NormalizedPath, artifact);
                     extracted.Add(new StagedArchiveFile(
                         item.ActionId,
                         item.SourcePath,
                         item.TargetPath,
-                        validatedRelative));
+                        artifact.RelativePath,
+                        artifact.SizeBytes,
+                        artifact.Sha256));
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
@@ -339,7 +347,9 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                     stagingDirectory,
                     extracted.AsReadOnly(),
                     message,
-                    []);
+                    [],
+                    computedSha256,
+                    downloadResult.Scenario.ScenarioId);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -565,6 +575,7 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
 
             await using (outputStream.ConfigureAwait(false))
             {
+                using var fileHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var buffer = new byte[BufferSize];
                 uint crc = 0xFFFFFFFF;
                 long writtenBytes = 0;
@@ -617,6 +628,7 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
 
                     writtenBytes += bytesRead;
                     crc = ZipCrc32.Update(crc, buffer.AsSpan(0, bytesRead));
+                    fileHash.AppendData(buffer, 0, bytesRead);
                     try
                     {
                         await outputStream
@@ -662,7 +674,8 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
                         "Не удалось сохранить файл во временной staging-папке.");
                 }
 
-                return EntryExtractionOutcome.Succeeded(writtenBytes);
+                var sha256 = Convert.ToHexString(fileHash.GetHashAndReset()).ToLowerInvariant();
+                return EntryExtractionOutcome.Succeeded(writtenBytes, sha256);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -816,6 +829,20 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
             && (attributes & FileAttributes.ReparsePoint) == 0;
     }
 
+    private static string BuildReparsePointFailureMessage(string temporaryPath, string? reparsePoint)
+    {
+        var componentText = string.IsNullOrEmpty(reparsePoint)
+            || string.Equals(reparsePoint, temporaryPath, StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : $" (компонент \"{reparsePoint}\")";
+        return $"Staging не может работать: путь \"{temporaryPath}\"{componentText} содержит junction или точку повторной обработки (символическую ссылку). Выберите другой временный каталог вне ссылок и повторите.";
+    }
+
+    private static string BuildNotRegularDirectoryMessage(string path)
+    {
+        return $"Staging не может работать: путь \"{path}\" не является обычной папкой (это файл, ссылка или точка повторной обработки). Выберите другой временный каталог и повторите.";
+    }
+
     private static ModArchiveStagingResult Failure(
         ModArchiveStagingStatus status,
         string message,
@@ -862,19 +889,22 @@ public sealed class ModArchiveStagingService : IModArchiveStagingService
         string TargetPath,
         ValidatedArchiveEntry Entry);
 
+    private sealed record StagedArtifact(string RelativePath, long SizeBytes, string Sha256);
+
     private sealed record EntryExtractionOutcome(
         ModArchiveStagingStatus? FailureStatus,
         string? Message,
-        long BytesWritten)
+        long BytesWritten,
+        string? Sha256)
     {
-        public static EntryExtractionOutcome Succeeded(long bytesWritten)
+        public static EntryExtractionOutcome Succeeded(long bytesWritten, string sha256)
         {
-            return new EntryExtractionOutcome(null, null, bytesWritten);
+            return new EntryExtractionOutcome(null, null, bytesWritten, sha256);
         }
 
         public static EntryExtractionOutcome Failed(ModArchiveStagingStatus status, string message)
         {
-            return new EntryExtractionOutcome(status, message, 0);
+            return new EntryExtractionOutcome(status, message, 0, null);
         }
     }
 }

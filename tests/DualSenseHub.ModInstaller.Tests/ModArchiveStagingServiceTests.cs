@@ -40,11 +40,15 @@ public sealed class ModArchiveStagingServiceTests
             stagingDirectory,
             StringComparison.OrdinalIgnoreCase);
 
+        Assert.Equal(hash, result.ArchiveSha256);
+        Assert.Equal(scenario.ScenarioId, result.ScenarioId);
         var mapped = Assert.Single(result.Files);
         Assert.Equal("copy-dinput8", mapped.ActionId);
         Assert.Equal("payload/dinput8.dll", mapped.SourcePath);
         Assert.Equal("Binaries/Win64/dinput8.dll", mapped.TargetPath);
         Assert.Equal("payload/dinput8.dll", mapped.StagedRelativePath);
+        Assert.Equal(libraryBytes.Length, mapped.SizeBytes);
+        Assert.Equal(ComputeSha256(libraryBytes), mapped.Sha256);
 
         var extractedPath = Path.Combine(stagingDirectory, "payload", "dinput8.dll");
         Assert.True(File.Exists(extractedPath));
@@ -73,6 +77,8 @@ public sealed class ModArchiveStagingServiceTests
             .StageAsync(CreateSucceededResult(archivePath, scenario, hash, hash));
 
         Assert.True(result.Succeeded);
+        Assert.Equal(hash, result.ArchiveSha256);
+        Assert.Equal(scenario.ScenarioId, result.ScenarioId);
         Assert.NotNull(result.StagingDirectoryPath);
         Assert.True(Directory.Exists(result.StagingDirectoryPath));
         Assert.Empty(result.Files);
@@ -395,6 +401,30 @@ public sealed class ModArchiveStagingServiceTests
     }
 
     [Fact]
+    public async Task StageAsync_NonUtf8FlagWithCyrillicUtf8EntryName_IsDecodedAsUtf8()
+    {
+        using var archiveDirectory = new TemporaryDirectory();
+        using var stagingRoot = new TemporaryDirectory();
+        var archiveBytes = CreateRawZipArchive(
+            RawStoredEntry(Encoding.UTF8.GetBytes("p/Значки.dll"), Bytes("icon bytes")));
+        var scenario = CreateScenario(
+            CopyAction("copy-icons", "p/Значки.dll", "Icons/Значки.dll"));
+        var archivePath = WriteArchive(archiveDirectory, archiveBytes);
+        var hash = ComputeSha256(archiveBytes);
+
+        var result = await CreateService(stagingRoot)
+            .StageAsync(CreateSucceededResult(archivePath, scenario, hash, hash));
+
+        Assert.True(result.Succeeded);
+        var mapped = Assert.Single(result.Files);
+        Assert.Equal("p/Значки.dll", mapped.StagedRelativePath);
+        Assert.Equal(
+            Bytes("icon bytes"),
+            await File.ReadAllBytesAsync(
+                Path.Combine(result.StagingDirectoryPath!, "p", "Значки.dll")));
+    }
+
+    [Fact]
     public async Task StageAsync_Deflate64Entry_ReturnsArchiveFormatUnsupported()
     {
         using var archiveDirectory = new TemporaryDirectory();
@@ -529,6 +559,9 @@ public sealed class ModArchiveStagingServiceTests
             Assert.False(result.Succeeded);
             Assert.Null(result.StagingDirectoryPath);
             Assert.False(Directory.Exists(temporaryRoot));
+            Assert.Contains("junction", result.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("точк", result.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(temporaryRoot, result.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
@@ -618,6 +651,12 @@ public sealed class ModArchiveStagingServiceTests
         Assert.All(
             result.Files,
             file => Assert.Equal("payload/dinput8.dll", file.StagedRelativePath));
+        Assert.All(
+            result.Files,
+            file => Assert.Equal(libraryBytes.Length, file.SizeBytes));
+        Assert.All(
+            result.Files,
+            file => Assert.Equal(ComputeSha256(libraryBytes), file.Sha256));
         var stagingDirectory = result.StagingDirectoryPath!;
         var extractedPath = Path.Combine(stagingDirectory, "payload", "dinput8.dll");
         Assert.Equal(

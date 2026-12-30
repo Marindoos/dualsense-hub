@@ -20,10 +20,25 @@ public sealed class SteamGameScannerTests
         Assert.Equal(2, result.Games.Count);
         Assert.Contains(result.Games, game => game.SteamAppId == 100 && game.Name == "Alpha Game");
         Assert.Contains(result.Games, game => game.SteamAppId == 200 && game.Name == "Beta Game");
+        Assert.Contains(result.Games, game => game.SteamAppId == 100 && game.InstalledVersion == "build:12345");
+        Assert.Contains(result.Games, game => game.SteamAppId == 200 && game.InstalledVersion == "build:23456");
         Assert.All(result.Games, game => Assert.Equal("Steam", game.DiscoverySource));
         Assert.Empty(result.Issues);
         Assert.Equal(2, result.FullyScannedLibraryPaths!.Count);
         Assert.All(result.Games, game => Assert.True(game.IsInstalled));
+    }
+
+    [Fact]
+    public async Task ScanAsync_RecordsSteamBuildIdWithExplicitBuildPrefix()
+    {
+        using var fixture = new SteamFixture();
+        fixture.WriteLibraryFolders();
+        fixture.WriteManifest(fixture.Root, 100, "Build Game", "Build", "14523678");
+
+        var result = await new SteamGameScanner(new FixedSteamLocator(fixture.Root)).ScanAsync();
+
+        var game = Assert.Single(result.Games);
+        Assert.Equal("build:14523678", game.InstalledVersion);
     }
 
     [Fact]
