@@ -17,16 +17,18 @@ internal enum ZipArchiveInspectionResult
 /// <summary>
 /// Structural and integrity validation of the documented archive format: a single-disk, single-file
 /// standard ZIP archive starting with a ZIP local file header or empty-archive signature, with no
-/// ZIP64 end records, with unencrypted entries whose decompressed bytes match declared sizes and
-/// CRC-32 values.
-/// This step only reads/decompresses entries to discard; it does not extract files, inspect paths,
-/// or guard against Zip Slip yet (that belongs to the next installer task).
+/// ZIP64 end records, with unencrypted entries using only Store/Deflate whose decompressed bytes
+/// match declared sizes and CRC-32 values, and whose local file headers agree with the central
+/// directory on entry name and compression method.
+/// This step only reads/decompresses entries to discard; archive path rules, file types,
+/// duplicate/conflict detection, and extraction are enforced separately by ModArchiveStagingService.
 /// </summary>
 internal static class ZipArchiveFormatInspector
 {
     private const int BufferSize = 80 * 1024;
 
-    private static readonly uint[] Crc32Table = CreateCrc32Table();
+    private const ushort StoreMethod = 0;
+    private const ushort DeflateMethod = 8;
 
     public static async Task<ZipArchiveInspectionResult> InspectAsync(
         string archivePath,
@@ -50,147 +52,172 @@ internal static class ZipArchiveFormatInspector
 
         await using (stream.ConfigureAwait(false))
         {
-            try
+            return await InspectStreamAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Validates an already open stream (for example the held, hashed archive stream owned by
+    /// ModArchiveStagingService) so the archive file is not reopened by path between validation steps.
+    /// The stream is not disposed and its position is left unspecified.
+    /// </summary>
+    public static Task<ZipArchiveInspectionResult> InspectAsync(
+        Stream stream,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        return InspectStreamAsync(stream, cancellationToken);
+    }
+
+    private static async Task<ZipArchiveInspectionResult> InspectStreamAsync(
+        Stream stream,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            stream.Position = 0;
+            if (stream.Length < 4)
             {
-                if (stream.Length < 4)
+                return ZipArchiveInspectionResult.UnsupportedFormat;
+            }
+
+            var signature = new byte[4];
+            stream.ReadExactly(signature);
+            var hasLocalFileHeader = signature[0] == 0x50
+                && signature[1] == 0x4B
+                && signature[2] == 0x03
+                && signature[3] == 0x04;
+            var isEmptyArchive = signature[0] == 0x50
+                && signature[1] == 0x4B
+                && signature[2] == 0x05
+                && signature[3] == 0x06;
+            if (!hasLocalFileHeader && !isEmptyArchive)
+            {
+                return ZipArchiveInspectionResult.UnsupportedFormat;
+            }
+
+            var directory = CheckCentralDirectory(stream, cancellationToken);
+            if (directory != ZipArchiveInspectionResult.Valid)
+            {
+                return directory;
+            }
+
+            stream.Position = 0;
+            using var archive = new ZipArchive(
+                stream,
+                ZipArchiveMode.Read,
+                leaveOpen: true,
+                entryNameEncoding: ZipArchiveEncoding.EntryNameEncoding);
+
+            long declaredUncompressedBytes = 0;
+            foreach (var entry in archive.Entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.IsEncrypted)
                 {
                     return ZipArchiveInspectionResult.UnsupportedFormat;
                 }
 
-                var signature = new byte[4];
-                stream.ReadExactly(signature);
-                var hasLocalFileHeader = signature[0] == 0x50
-                    && signature[1] == 0x4B
-                    && signature[2] == 0x03
-                    && signature[3] == 0x04;
-                var isEmptyArchive = signature[0] == 0x50
-                    && signature[1] == 0x4B
-                    && signature[2] == 0x05
-                    && signature[3] == 0x06;
-                if (!hasLocalFileHeader && !isEmptyArchive)
+                var declaredLength = entry.Length;
+                if (declaredLength < 0
+                    || declaredUncompressedBytes
+                        > ModArchiveContract.MaxUncompressedValidationBytes - declaredLength)
                 {
-                    return ZipArchiveInspectionResult.UnsupportedFormat;
+                    return ZipArchiveInspectionResult.UncompressedLimitExceeded;
                 }
 
-                var directory = CheckCentralDirectory(stream, cancellationToken);
-                if (directory != ZipArchiveInspectionResult.Valid)
+                declaredUncompressedBytes += declaredLength;
+            }
+
+            var buffer = new byte[BufferSize];
+            long actualUncompressedBytes = 0;
+            foreach (var entry in archive.Entries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Stream entryStream;
+                try
                 {
-                    return directory;
+                    entryStream = await entry
+                        .OpenAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is InvalidDataException or NotSupportedException)
+                {
+                    return ZipArchiveInspectionResult.Corrupted;
                 }
 
-                stream.Position = 0;
-                using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-
-                long declaredUncompressedBytes = 0;
-                foreach (var entry in archive.Entries)
+                await using (entryStream.ConfigureAwait(false))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (entry.IsEncrypted)
+                    uint crc = 0xFFFFFFFF;
+                    long entryBytes = 0;
+                    while (true)
                     {
-                        return ZipArchiveInspectionResult.UnsupportedFormat;
-                    }
-
-                    var declaredLength = entry.Length;
-                    if (declaredLength < 0
-                        || declaredUncompressedBytes
-                            > ModArchiveContract.MaxUncompressedValidationBytes - declaredLength)
-                    {
-                        return ZipArchiveInspectionResult.UncompressedLimitExceeded;
-                    }
-
-                    declaredUncompressedBytes += declaredLength;
-                }
-
-                var buffer = new byte[BufferSize];
-                long actualUncompressedBytes = 0;
-                foreach (var entry in archive.Entries)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    Stream entryStream;
-                    try
-                    {
-                        entryStream = await entry
-                            .OpenAsync(cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                    catch (Exception exception) when (exception is InvalidDataException or NotSupportedException)
-                    {
-                        return ZipArchiveInspectionResult.Corrupted;
-                    }
-
-                    await using (entryStream.ConfigureAwait(false))
-                    {
-                        uint crc = 0xFFFFFFFF;
-                        long entryBytes = 0;
-                        while (true)
+                        int bytesRead;
+                        try
                         {
-                            int bytesRead;
-                            try
-                            {
-                                bytesRead = await entryStream
-                                    .ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)
-                                    .ConfigureAwait(false);
-                            }
-                            catch (OperationCanceledException)
-                                when (cancellationToken.IsCancellationRequested)
-                            {
-                                throw;
-                            }
-                            catch (Exception exception)
-                                when (exception is InvalidDataException
-                                    or NotSupportedException
-                                    or IOException)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                return ZipArchiveInspectionResult.Corrupted;
-                            }
-
-                            if (bytesRead == 0)
-                            {
-                                break;
-                            }
-
-                            if (actualUncompressedBytes
-                                > ModArchiveContract.MaxUncompressedValidationBytes - bytesRead)
-                            {
-                                return ZipArchiveInspectionResult.UncompressedLimitExceeded;
-                            }
-
-                            actualUncompressedBytes += bytesRead;
-                            entryBytes += bytesRead;
-                            if (entryBytes > entry.Length)
-                            {
-                                return ZipArchiveInspectionResult.Corrupted;
-                            }
-
-                            crc = UpdateCrc32(crc, buffer.AsSpan(0, bytesRead));
+                            bytesRead = await entryStream
+                                .ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                            when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception exception)
+                            when (exception is InvalidDataException
+                                or NotSupportedException
+                                or IOException)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            return ZipArchiveInspectionResult.Corrupted;
                         }
 
-                        crc ^= 0xFFFFFFFF;
-                        if (entryBytes != entry.Length || crc != entry.Crc32)
+                        if (bytesRead == 0)
+                        {
+                            break;
+                        }
+
+                        if (actualUncompressedBytes
+                            > ModArchiveContract.MaxUncompressedValidationBytes - bytesRead)
+                        {
+                            return ZipArchiveInspectionResult.UncompressedLimitExceeded;
+                        }
+
+                        actualUncompressedBytes += bytesRead;
+                        entryBytes += bytesRead;
+                        if (entryBytes > entry.Length)
                         {
                             return ZipArchiveInspectionResult.Corrupted;
                         }
+
+                        crc = ZipCrc32.Update(crc, buffer.AsSpan(0, bytesRead));
+                    }
+
+                    crc ^= 0xFFFFFFFF;
+                    if (entryBytes != entry.Length || crc != entry.Crc32)
+                    {
+                        return ZipArchiveInspectionResult.Corrupted;
                     }
                 }
+            }
 
-                cancellationToken.ThrowIfCancellationRequested();
-                return ZipArchiveInspectionResult.Valid;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception)
-                when (exception is InvalidDataException
-                    or NotSupportedException
-                    or ArgumentException
-                    or IOException
-                    or ObjectDisposedException)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return ZipArchiveInspectionResult.Corrupted;
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return ZipArchiveInspectionResult.Valid;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+            when (exception is InvalidDataException
+                or NotSupportedException
+                or ArgumentException
+                or IOException
+                or ObjectDisposedException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ZipArchiveInspectionResult.Corrupted;
         }
     }
 
@@ -199,14 +226,16 @@ internal static class ZipArchiveFormatInspector
     /// materializing them, because ZipArchive loads every entry at once.
     /// ZIP64 locator/end records are rejected even when the legacy EOCD fields do not overflow,
     /// and only single-disk archives are supported. Offset/size bounds are checked in 64-bit
-    /// arithmetic so they cannot wrap around.
+    /// arithmetic so they cannot wrap around. Only Store and Deflate methods are allowed, and each
+    /// local file header must agree with the central directory on compression method and raw name.
     /// </summary>
     private static ZipArchiveInspectionResult CheckCentralDirectory(
-        FileStream stream,
+        Stream stream,
         CancellationToken cancellationToken)
     {
         const int EndRecordSize = 22;
         const int HeaderSize = 46;
+        const int LocalHeaderSize = 30;
         const int Zip64LocatorSize = 20;
 
         var tail = new byte[(int)Math.Min(stream.Length, ushort.MaxValue + EndRecordSize)];
@@ -276,7 +305,8 @@ internal static class ZipArchiveFormatInspector
         }
 
         // Compute the directory end in 64-bit arithmetic: uint + uint never overflows long.
-        var directoryEnd = (long)offset + size;
+        var directoryOffset = (long)offset;
+        var directoryEnd = directoryOffset + size;
         if (directoryEnd != endRecordPosition)
         {
             return ZipArchiveInspectionResult.Corrupted;
@@ -290,7 +320,8 @@ internal static class ZipArchiveFormatInspector
         // The declared count is not trusted: walk the headers the same way ZipArchive reads them,
         // staying strictly within the declared central directory bounds.
         var header = new byte[HeaderSize];
-        long position = offset;
+        var localHeader = new byte[LocalHeaderSize];
+        long position = directoryOffset;
         var count = 0;
         while (position < directoryEnd)
         {
@@ -312,11 +343,53 @@ internal static class ZipArchiveFormatInspector
                 return ZipArchiveInspectionResult.UnsupportedFormat;
             }
 
-            var entrySize = HeaderSize
-                + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(28))
-                + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(30))
-                + BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(32));
+            var method = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(10));
+            if (method is not (StoreMethod or DeflateMethod))
+            {
+                return ZipArchiveInspectionResult.UnsupportedFormat;
+            }
+
+            var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(28));
+            var extraLength = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(30));
+            var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(32));
+            var entrySize = HeaderSize + nameLength + extraLength + commentLength;
             if (entrySize > directoryEnd - position)
+            {
+                return ZipArchiveInspectionResult.Corrupted;
+            }
+
+            var centralName = new byte[nameLength];
+            stream.ReadExactly(centralName);
+
+            var localHeaderOffset = (long)BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(42));
+            if (localHeaderOffset > directoryOffset
+                || localHeaderOffset + LocalHeaderSize > directoryOffset)
+            {
+                return ZipArchiveInspectionResult.Corrupted;
+            }
+
+            stream.Position = localHeaderOffset;
+            stream.ReadExactly(localHeader);
+            if (!localHeader.AsSpan(0, 4).SequenceEqual("PK\u0003\u0004"u8))
+            {
+                return ZipArchiveInspectionResult.Corrupted;
+            }
+
+            var localMethod = BinaryPrimitives.ReadUInt16LittleEndian(localHeader.AsSpan(8));
+            var localNameLength = BinaryPrimitives.ReadUInt16LittleEndian(localHeader.AsSpan(26));
+            if (localMethod != method || localNameLength != nameLength)
+            {
+                return ZipArchiveInspectionResult.Corrupted;
+            }
+
+            if (localHeaderOffset + LocalHeaderSize + localNameLength > directoryOffset)
+            {
+                return ZipArchiveInspectionResult.Corrupted;
+            }
+
+            var localName = new byte[localNameLength];
+            stream.ReadExactly(localName);
+            if (!localName.AsSpan().SequenceEqual(centralName))
             {
                 return ZipArchiveInspectionResult.Corrupted;
             }
@@ -324,7 +397,7 @@ internal static class ZipArchiveFormatInspector
             count++;
             position += entrySize;
             if (count > ModArchiveContract.MaxArchiveEntries
-                || position - offset > ModArchiveContract.MaxCentralDirectoryBytes)
+                || position - directoryOffset > ModArchiveContract.MaxCentralDirectoryBytes)
             {
                 return ZipArchiveInspectionResult.TooManyEntries;
             }
@@ -333,34 +406,5 @@ internal static class ZipArchiveFormatInspector
         return count == entries && position == directoryEnd
             ? ZipArchiveInspectionResult.Valid
             : ZipArchiveInspectionResult.Corrupted;
-    }
-
-    private static uint[] CreateCrc32Table()
-    {
-        var table = new uint[256];
-        for (uint index = 0; index < table.Length; index++)
-        {
-            var value = index;
-            for (var bit = 0; bit < 8; bit++)
-            {
-                value = (value & 1) != 0
-                    ? (value >> 1) ^ 0xEDB88320u
-                    : value >> 1;
-            }
-
-            table[index] = value;
-        }
-
-        return table;
-    }
-
-    private static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> data)
-    {
-        foreach (var value in data)
-        {
-            crc = Crc32Table[(crc ^ value) & 0xFF] ^ (crc >> 8);
-        }
-
-        return crc;
     }
 }

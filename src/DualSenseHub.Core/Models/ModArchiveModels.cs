@@ -1,10 +1,10 @@
 namespace DualSenseHub.Core.Models;
 
 /// <summary>
-/// Safety constants for downloading and validating mod archives (Phase 4).
+/// Safety constants for downloading, validating, and staging mod archives (Phase 4).
 /// Supported format: a single-disk, single-file, unencrypted standard ZIP archive using Store/Deflate
-/// with a ZIP signature at offset zero and no ZIP64 end records. Paths inside the archive are not
-/// inspected yet.
+/// with a ZIP signature at offset zero and no ZIP64 end records. Archive entry paths and file types
+/// are validated by the staging service before any file is extracted.
 /// </summary>
 public static class ModArchiveContract
 {
@@ -24,6 +24,13 @@ public static class ModArchiveContract
     /// malicious archive (decompression bomb) during validation; normal controller mods are far smaller.
     /// </summary>
     public const long MaxUncompressedValidationBytes = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>
+    /// Maximum total size (2 GiB) of the files extracted from an archive into a temporary staging
+    /// directory for an install scenario. Configuration may lower this limit but not raise it;
+    /// the limit is enforced both from declared entry sizes and while streaming extracted bytes.
+    /// </summary>
+    public const long MaxStagedExtractionBytes = 2L * 1024 * 1024 * 1024;
 
     /// <summary>Limits checked before the ZIP central directory is loaded into memory.</summary>
     public const int MaxArchiveEntries = 20_000;

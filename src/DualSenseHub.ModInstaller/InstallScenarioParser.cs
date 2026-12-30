@@ -130,12 +130,170 @@ public static class InstallScenarioParser
             return null;
         }
 
-        return new InstallScenario(
+        var scenario = new InstallScenario(
             schemaVersion.Value,
             scenarioId,
             modId,
             modVersion,
             actions.AsReadOnly());
+        var modelValidation = ValidateModel(scenario);
+        if (!modelValidation.Succeeded)
+        {
+            issues.AddRange(modelValidation.Issues);
+            return null;
+        }
+
+        return scenario;
+    }
+
+    /// <summary>
+    /// Revalidates an already constructed scenario model with the same semantic rules as JSON parsing.
+    /// Executors and staging must call this because models can be constructed without the parser.
+    /// Repeated <c>source</c> paths across <c>copy_file</c> actions are allowed.
+    /// </summary>
+    public static InstallScenarioParseResult ValidateModel(InstallScenario? scenario)
+    {
+        var issues = new List<InstallScenarioValidationIssue>();
+        if (scenario is null)
+        {
+            AddIssue(issues, "$", "Сценарий отсутствует.");
+            return new InstallScenarioParseResult(false, null, issues);
+        }
+
+        if (scenario.SchemaVersion != InstallScenarioContract.SupportedSchemaVersion)
+        {
+            AddIssue(
+                issues,
+                "$.schema_version",
+                $"Неподдерживаемая версия схемы: {scenario.SchemaVersion}. Поддерживается версия {InstallScenarioContract.SupportedSchemaVersion}.");
+        }
+
+        ValidateIdentifierValue(scenario.ScenarioId, "$.scenario_id", issues);
+        ValidateRequiredTextValue(scenario.ModId, InstallScenarioContract.MaxModIdLength, "$.mod_id", issues);
+        ValidateRequiredTextValue(scenario.ModVersion, InstallScenarioContract.MaxModVersionLength, "$.mod_version", issues);
+
+        if (scenario.Actions is null)
+        {
+            AddIssue(issues, "$.actions", "Список действий отсутствует.");
+            return new InstallScenarioParseResult(false, null, issues);
+        }
+
+        if (scenario.Actions.Count == 0)
+        {
+            AddIssue(issues, "$.actions", "Список действий не должен быть пустым.");
+            return new InstallScenarioParseResult(false, null, issues);
+        }
+
+        if (scenario.Actions.Count > InstallScenarioContract.MaxActions)
+        {
+            AddIssue(
+                issues,
+                "$.actions",
+                $"Количество действий не должно превышать {InstallScenarioContract.MaxActions}.");
+            return new InstallScenarioParseResult(false, null, issues);
+        }
+
+        var seenActionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var registeredTargets = new List<(string Target, string ActionId)>();
+        for (var index = 0; index < scenario.Actions.Count; index++)
+        {
+            var action = scenario.Actions[index];
+            var path = $"$.actions[{index}]";
+            if (action is null)
+            {
+                AddIssue(issues, path, "Действие не должно быть пустым.");
+                continue;
+            }
+
+            if (ValidateIdentifierValue(action.ActionId, $"{path}.action_id", issues) is not null
+                && !seenActionIds.Add(action.ActionId))
+            {
+                AddIssue(
+                    issues,
+                    $"{path}.action_id",
+                    $"Идентификатор действия \"{action.ActionId}\" уже указан в сценарии.");
+            }
+
+            var operationValid = action.Operation is InstallScenarioOperation.CopyFile
+                or InstallScenarioOperation.DeleteFile;
+            if (!operationValid)
+            {
+                AddIssue(
+                    issues,
+                    $"{path}.operation",
+                    "Операция действия не входит в allowlist copy_file/delete_file.");
+            }
+
+            if (!InstallScenarioPathRules.TryValidateRelativePath(
+                    action.TargetPath,
+                    out var normalizedTarget,
+                    out var targetError))
+            {
+                AddIssue(issues, $"{path}.target", $"Целевой путь: {targetError}");
+            }
+            else
+            {
+                TryRegisterTarget(
+                    normalizedTarget,
+                    action.ActionId,
+                    $"{path}.target",
+                    registeredTargets,
+                    issues);
+            }
+
+            if (operationValid)
+            {
+                var expectedBackup = action.Operation == InstallScenarioOperation.CopyFile
+                    ? InstallScenarioBackupPolicy.IfExists
+                    : InstallScenarioBackupPolicy.Required;
+                if (action.BackupPolicy != expectedBackup)
+                {
+                    AddIssue(
+                        issues,
+                        $"{path}.backup_policy",
+                        action.Operation == InstallScenarioOperation.CopyFile
+                            ? "Для операции copy_file требуется backup_policy = if_exists."
+                            : "Для операции delete_file требуется backup_policy = required.");
+                }
+            }
+            else if (action.BackupPolicy is not (InstallScenarioBackupPolicy.IfExists
+                or InstallScenarioBackupPolicy.Required))
+            {
+                AddIssue(
+                    issues,
+                    $"{path}.backup_policy",
+                    "Неизвестная политика резервного копирования.");
+            }
+
+            if (action.Operation == InstallScenarioOperation.CopyFile)
+            {
+                if (!InstallScenarioPathRules.TryValidateRelativePath(
+                        action.SourcePath,
+                        out _,
+                        out var sourceError))
+                {
+                    AddIssue(issues, $"{path}.source", $"Путь к файлу в архиве: {sourceError}");
+                }
+            }
+            else if (action.Operation == InstallScenarioOperation.DeleteFile)
+            {
+                if (action.SourcePath is not null)
+                {
+                    AddIssue(issues, $"{path}.source", "Поле source недопустимо для операции delete_file.");
+                }
+            }
+            else if (action.SourcePath is not null
+                     && !InstallScenarioPathRules.TryValidateRelativePath(
+                         action.SourcePath,
+                         out _,
+                         out var sourceError))
+            {
+                AddIssue(issues, $"{path}.source", $"Путь к файлу в архиве: {sourceError}");
+            }
+        }
+
+        var succeeded = issues.Count == 0;
+        return new InstallScenarioParseResult(succeeded, succeeded ? scenario : null, issues);
     }
 
     private static List<InstallScenarioAction>? ParseActions(
@@ -171,17 +329,10 @@ public static class InstallScenarioParser
         }
 
         var actions = new List<InstallScenarioAction>();
-        var seenActionIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var registeredTargets = new List<(string Target, string ActionId)>();
         var index = 0;
         foreach (var actionElement in actionsElement.EnumerateArray())
         {
-            var action = ParseAction(
-                actionElement,
-                $"$.actions[{index}]",
-                seenActionIds,
-                registeredTargets,
-                issues);
+            var action = ParseAction(actionElement, $"$.actions[{index}]", issues);
             if (action is not null)
             {
                 actions.Add(action);
@@ -196,8 +347,6 @@ public static class InstallScenarioParser
     private static InstallScenarioAction? ParseAction(
         JsonElement element,
         string path,
-        HashSet<string> seenActionIds,
-        List<(string Target, string ActionId)> registeredTargets,
         List<InstallScenarioValidationIssue> issues)
     {
         if (!TryReadProperties(element, path, ActionFields, issues, out var properties))
@@ -206,13 +355,6 @@ public static class InstallScenarioParser
         }
 
         var actionId = ReadRequiredIdentifier(properties, "action_id", $"{path}.action_id", issues);
-        if (actionId is not null && !seenActionIds.Add(actionId))
-        {
-            AddIssue(
-                issues,
-                $"{path}.action_id",
-                $"Идентификатор действия \"{actionId}\" уже указан в сценарии.");
-        }
 
         var operationText = ReadRequiredToken(properties, "operation", $"{path}.operation", issues);
         InstallScenarioOperation? operation = null;
@@ -234,13 +376,6 @@ public static class InstallScenarioParser
         }
 
         var target = ReadRequiredPath(properties, "target", $"{path}.target", "Целевой путь", issues);
-        if (target is not null)
-        {
-            if (!TryRegisterTarget(target, actionId, $"{path}.target", registeredTargets, issues))
-            {
-                target = null;
-            }
-        }
 
         string? source = null;
         if (operation == InstallScenarioOperation.CopyFile)
@@ -285,25 +420,6 @@ public static class InstallScenarioParser
                     $"{path}.backup_policy",
                     $"Неизвестная политика резервного копирования: \"{backupText}\". Допустимые значения: {string.Join(", ", InstallScenarioContract.SupportedBackupPolicies)}.");
             }
-        }
-
-        if (operation == InstallScenarioOperation.CopyFile
-            && backupPolicy is not null
-            && backupPolicy != InstallScenarioBackupPolicy.IfExists)
-        {
-            AddIssue(
-                issues,
-                $"{path}.backup_policy",
-                "Для операции copy_file требуется backup_policy = if_exists.");
-        }
-        else if (operation == InstallScenarioOperation.DeleteFile
-                 && backupPolicy is not null
-                 && backupPolicy != InstallScenarioBackupPolicy.Required)
-        {
-            AddIssue(
-                issues,
-                $"{path}.backup_policy",
-                "Для операции delete_file требуется backup_policy = required.");
         }
 
         if (actionId is null
@@ -412,7 +528,14 @@ public static class InstallScenarioParser
             return null;
         }
 
-        var value = element.GetString();
+        return ValidateIdentifierValue(element.GetString(), path, issues);
+    }
+
+    private static string? ValidateIdentifierValue(
+        string? value,
+        string path,
+        List<InstallScenarioValidationIssue> issues)
+    {
         if (string.IsNullOrEmpty(value))
         {
             AddIssue(issues, path, "Значение не должно быть пустым.");
@@ -485,7 +608,16 @@ public static class InstallScenarioParser
             return null;
         }
 
-        var raw = element.GetString() ?? string.Empty;
+        return ValidateRequiredTextValue(element.GetString(), maxLength, path, issues);
+    }
+
+    private static string? ValidateRequiredTextValue(
+        string? raw,
+        int maxLength,
+        string path,
+        List<InstallScenarioValidationIssue> issues)
+    {
+        raw ??= string.Empty;
         if (raw.Any(char.IsControl))
         {
             AddIssue(issues, path, "Строка не должна содержать управляющие символы.");
